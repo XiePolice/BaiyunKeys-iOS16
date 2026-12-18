@@ -8,10 +8,13 @@ struct RootView: View {
 
     @EnvironmentObject private var store: AppStore
     @EnvironmentObject private var unlocker: UnlockService
+    @EnvironmentObject private var desktopShortcuts: DesktopShortcutRouter
     @Environment(\.scenePhase) private var scenePhase
 
     @State private var tab: Tab = .home
     @State private var didAutoUnlock = false
+    @State private var didHandleLaunch = false
+    @State private var shortcutAuthenticatedID: UUID?
 
     // 连点「配置」tab 唤出的隐藏入口
     @State private var configTapCount = 0
@@ -110,17 +113,29 @@ struct RootView: View {
             }
         }
         .animation(.easeInOut(duration: 0.25), value: rootToast)
-        .onAppear(perform: handleLaunch)
+        .onAppear {
+            syncDesktopShortcuts()
+            handleLaunch()
+        }
+        .onChange(of: store.doors) { _ in syncDesktopShortcuts() }
+        .onChange(of: store.quickUnlock) { _ in syncDesktopShortcuts() }
+        .onChange(of: store.autoUnlockOnForeground) { _ in syncDesktopShortcuts() }
+        .onChange(of: desktopShortcuts.pending) { _ in handleDesktopShortcut() }
         .onChange(of: store.elderMode) { on in
             // 开启长辈模式后配置 tab 已被移除；若此刻仍停在 config
             // （例如通过 URL scheme 打开），把 tab 拉回 home 保持一致。
             if on, tab == .config { tab = .home }
+            syncDesktopShortcuts()
         }
         .onChange(of: scenePhase) { phase in
             switch phase {
             case .background:
                 wasBackgrounded = true
+                desktopShortcuts.didEnterBackground()
+                shortcutAuthenticatedID = nil
+                syncDesktopShortcuts()
             case .active:
+                handleDesktopShortcut()
                 handlePendingIntent()
                 if wasBackgrounded {
                     triggerResumeUnlockIfNeeded()
@@ -190,6 +205,7 @@ struct RootView: View {
         authInFlight = true
         authFailureMessage = nil
 
+        let authenticatedShortcut = desktopShortcuts.pending?.id
         let context = LAContext()
         context.localizedFallbackTitle = "使用密码"
         var error: NSError?
@@ -205,6 +221,8 @@ struct RootView: View {
                 if ok {
                     authFailureMessage = nil
                     isAppLocked = false
+                    shortcutAuthenticatedID = authenticatedShortcut
+                    handleDesktopShortcut()
                     handlePendingIntent()
                 } else {
                     authFailureMessage = friendly(err)
@@ -269,6 +287,7 @@ struct RootView: View {
     // MARK: - 启动与快捷指令
 
     private func handleLaunch() {
+        didHandleLaunch = true
         // 启动时先做一次「自动获取」显示状态的过期检查
         store.checkAutoFetchExpiry()
 
@@ -279,12 +298,69 @@ struct RootView: View {
             lockAndAuthenticate()
             return
         }
+        handleDesktopShortcut()
         handlePendingIntent()
         triggerQuickUnlockIfNeeded()
     }
 
+    // MARK: - Home Screen navigation shortcuts
+
+    private func syncDesktopShortcuts() {
+        desktopShortcuts.sync(doors: store.doors, elderMode: store.elderMode,
+                              automaticMode: store.quickUnlock || store.autoUnlockOnForeground)
+    }
+
+    private func handleDesktopShortcut() {
+        guard didHandleLaunch, scenePhase == .active, let request = desktopShortcuts.pending,
+              !isAppLocked, !authInFlight else { return }
+        // Stale items may remain after preferences change. Reject rather than activate automatic behavior.
+        guard !store.quickUnlock, !store.autoUnlockOnForeground else {
+            desktopShortcuts.consume(request.id)
+            syncDesktopShortcuts()
+            flashRootToast("请关闭自动开锁模式后使用桌面快捷菜单", isError: true)
+            return
+        }
+        if store.requireBiometric, shortcutAuthenticatedID != request.id {
+            var error: NSError?
+            guard LAContext().canEvaluatePolicy(.deviceOwnerAuthentication, error: &error) else {
+                desktopShortcuts.consume(request.id)
+                flashRootToast("无法验证身份，未执行桌面快捷操作", isError: true)
+                return
+            }
+            lockAndAuthenticate()
+            return
+        }
+        desktopShortcuts.consume(request.id)
+        shortcutAuthenticatedID = nil
+        configTapCount = 0
+        switch request.destination {
+        case .home:
+            tab = .home
+        case .config:
+            guard !store.elderMode else {
+                flashRootToast("请先关闭长辈模式", isError: true)
+                return
+            }
+            store.checkAutoFetchExpiry()
+            tab = .config
+        case .door(let doorID):
+            guard store.doors.contains(where: { $0.id == doorID }) else {
+                flashRootToast("该门禁已不存在，请重新选择", isError: true)
+                return
+            }
+            store.select(id: doorID)
+            tab = .home
+        }
+    }
+
     /// 处理由快捷指令 / URL scheme 写入的开锁请求。生物识别通过之后调，或没开时直接调。
     private func handlePendingIntent() {
+        guard didHandleLaunch, !isAppLocked, !authInFlight else { return }
+        // A navigation-only Home Screen shortcut never consumes an existing unlock request.
+        if desktopShortcuts.navigationOnly {
+            store.pendingUnlockDoorID = nil
+            return
+        }
         // 每次都尝试一下 quick unlock，等 pending 处理完再决定要不要开
         defer { triggerQuickUnlockIfNeeded() }
 
@@ -295,7 +371,9 @@ struct RootView: View {
         guard let door, door.isUsable else { return }
         tab = .home
         store.select(id: door.id)
+        let activationID = desktopShortcuts.activationID
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+            guard desktopShortcuts.permitsAutomaticAction(activationID), !isAppLocked, !authInFlight else { return }
             unlocker.unlock(door, store: store)
         }
     }
@@ -303,15 +381,19 @@ struct RootView: View {
     /// 冷启动那次自动开锁：快速模式在则扫描池里任一门锁；否则退回打开即开锁的当前门锁。
     /// `didAutoUnlock` 保证本进程只触发一次，避免 handleLaunch 被多次调用时重复开。
     private func triggerQuickUnlockIfNeeded() {
-        guard !didAutoUnlock, !unlocker.phase.isBusy else { return }
+        guard !didAutoUnlock, !unlocker.phase.isBusy, !isAppLocked, !authInFlight,
+              !desktopShortcuts.navigationOnly else { return }
+        let activationID = desktopShortcuts.activationID
         if store.autoUnlockOnForeground, !store.doors.filter(\.isUsable).isEmpty {
             didAutoUnlock = true
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                guard desktopShortcuts.permitsAutomaticAction(activationID), !isAppLocked, !authInFlight else { return }
                 unlocker.unlockAny(store: store)
             }
         } else if store.quickUnlock, let door = store.current, door.isUsable {
             didAutoUnlock = true
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                guard desktopShortcuts.permitsAutomaticAction(activationID), !isAppLocked, !authInFlight else { return }
                 unlocker.unlock(door, store: store)
             }
         }
@@ -320,10 +402,13 @@ struct RootView: View {
     /// 从后台回前台的自动开锁：优先走快速模式；否则若「打开即开锁 + 切回也开锁」
     /// 都开着，用静默开锁跑一次当前门锁的缓存直连（没缓存就悄悄跳过）。3 秒节流。
     private func triggerResumeUnlockIfNeeded() {
-        guard !unlocker.phase.isBusy else { return }
+        guard !unlocker.phase.isBusy, !isAppLocked, !authInFlight,
+              !desktopShortcuts.navigationOnly else { return }
+        let activationID = desktopShortcuts.activationID
 
         if store.autoUnlockOnForeground, !store.doors.filter(\.isUsable).isEmpty {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                guard desktopShortcuts.permitsAutomaticAction(activationID), !isAppLocked, !authInFlight else { return }
                 unlocker.unlockAny(store: store)
             }
             return
@@ -334,6 +419,7 @@ struct RootView: View {
         guard now.timeIntervalSince(lastResumeUnlockAt) > 3 else { return }
         lastResumeUnlockAt = now
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+            guard desktopShortcuts.permitsAutomaticAction(activationID), !isAppLocked, !authInFlight else { return }
             unlocker.unlockIfCached(door, store: store)
         }
     }
