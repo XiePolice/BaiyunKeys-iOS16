@@ -1,5 +1,7 @@
 # 白云钥匙 (BaiyunKeys) - iOS 16 兼容版
 
+> **v2.1.1 iOS 16 测试候选（部分同步官方 v2.0.2）**：仅适配界面、可选的每周更新提示及只读权限状态。现有认证、访问控制、蓝牙协议和开锁时序保持不变；官方新增桌面快捷开锁、设备匹配及其他相关逻辑暂未合并，需单独评估。未完成真机测试，不是正式发行版。
+
 本项目是基于 [@YiwanGo](https://github.com/YiwanGo) 的开源项目 [BaiyunKeys-iOS](https://github.com/YiwanGo/BaiyunKeys-iOS) 修改的衍生版本。
 
 ## 修改说明

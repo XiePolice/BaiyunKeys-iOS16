@@ -33,13 +33,19 @@ struct BluetoothScanSheet: View {
                             }
                         }
                     }
-                    Text("RSSI 越接近 0 越近；一般小于 -80 dBm 就比较远了。")
+                    .frame(maxHeight: .infinity)
+                    Text("RSSI 越接近 0 越近；小于 -80 dBm 就比较远。")
+                        .frame(maxWidth: .infinity)
                         .font(.system(size: 11))
                         .foregroundStyle(Theme.textSecondary)
+                        .multilineTextAlignment(.center)
                 }
 
-                Spacer(minLength: 0)
+                if sorted.isEmpty || scanner.issue != nil {
+                    Spacer(minLength: 0)
+                }
             }
+            .frame(maxHeight: .infinity)
             .padding(20)
             .navigationTitle("蓝牙扫描")
             .navigationBarTitleDisplayMode(.inline)
