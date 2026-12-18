@@ -58,6 +58,8 @@ final class DesktopShortcutRouter: ObservableObject {
             destination = .door(doorID)
         default: return false
         }
+        // Cold start may deliver the same item through both delegate callbacks.
+        if pending?.destination == destination { return true }
         // Invalidate any delayed automatic action scheduled before the Quick Action callback.
         explicitShortcutActive = true
         activationID = UUID()
@@ -83,6 +85,8 @@ final class DesktopShortcutRouter: ObservableObject {
 
 @MainActor
 final class DesktopShortcutSceneDelegate: UIResponder, UIWindowSceneDelegate {
+    var window: UIWindow?
+
     func scene(_ scene: UIScene, willConnectTo session: UISceneSession,
                options connectionOptions: UIScene.ConnectionOptions) {
         if let item = connectionOptions.shortcutItem {
@@ -102,8 +106,19 @@ final class DesktopShortcutAppDelegate: NSObject, UIApplicationDelegate {
     func application(_ application: UIApplication,
                      configurationForConnecting connectingSceneSession: UISceneSession,
                      options: UIScene.ConnectionOptions) -> UISceneConfiguration {
+        // Capture the cold-start action before SwiftUI builds its RootView.
+        if let item = options.shortcutItem {
+            DesktopShortcutRouter.shared.receive(item)
+        }
         let configuration = UISceneConfiguration(name: nil, sessionRole: connectingSceneSession.role)
         configuration.delegateClass = DesktopShortcutSceneDelegate.self
         return configuration
+    }
+
+    // Fallback for a non-scene delivery; the scene delegate remains the primary path.
+    func application(_ application: UIApplication,
+                     performActionFor shortcutItem: UIApplicationShortcutItem,
+                     completionHandler: @escaping (Bool) -> Void) {
+        completionHandler(DesktopShortcutRouter.shared.receive(shortcutItem))
     }
 }
