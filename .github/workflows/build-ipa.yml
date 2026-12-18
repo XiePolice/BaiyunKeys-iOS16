@@ -1,51 +1,68 @@
-name: Build iOS
+name: Build iOS 16 test IPA
 
 on:
   workflow_dispatch:
+  workflow_call:
+    inputs:
+      commit:
+        type: string
+        required: true
+
+permissions:
+  contents: read
 
 jobs:
+  compatibility:
+    uses: ./.github/workflows/check-ios16.yml
+    with:
+      commit: ${{ inputs.commit || github.sha }}
   build:
+    needs: compatibility
     runs-on: macos-15
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
-
-      - name: List Xcode versions
-        run: ls /Applications | grep Xcode
-
-      - name: Select Xcode 16
+        with:
+          ref: ${{ inputs.commit || github.sha }}
+          persist-credentials: false
+      - name: Select Xcode 16.4
         run: sudo xcode-select -s /Applications/Xcode_16.4.app
-
-      - name: Build
+      - name: Build unsigned device app
+        shell: bash
         run: |
           set -o pipefail
-          xcodebuild build \
-            -project BaiyunKeys.xcodeproj \
-            -scheme BaiyunKeys \
-            -sdk iphoneos \
-            -configuration Release \
-            -derivedDataPath build \
-            CODE_SIGNING_ALLOWED=NO \
-            CODE_SIGNING_REQUIRED=NO \
-            CODE_SIGN_IDENTITY="" \
-            IPHONEOS_DEPLOYMENT_TARGET=16.0 \
-            2>&1 | tee build.log
-
-      - name: Package IPA
+          xcodebuild build -project BaiyunKeys.xcodeproj -scheme BaiyunKeys -sdk iphoneos -configuration Release -derivedDataPath build CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" 2>&1 | tee build.log
+      - name: Package and verify IPA
+        id: package
+        shell: bash
         run: |
-          mkdir Payload
-          cp -R build/Build/Products/Release-iphoneos/BaiyunKeys.app Payload/
-          zip -r BaiyunKeys.ipa Payload
-
-      - name: Upload IPA
+          set -euo pipefail
+          app=build/Build/Products/Release-iphoneos/BaiyunKeys.app
+          [[ "$(/usr/libexec/PlistBuddy -c 'Print :MinimumOSVersion' "$app/Info.plist")" == 16.0 ]]
+          mkdir -p Payload
+          cp -R "$app" Payload/
+          zip -qr BaiyunKeys-iOS16-unsigned.ipa Payload
+          sha=$(git rev-parse HEAD)
+          version=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Info.plist")
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          digest=$(shasum -a 256 BaiyunKeys-iOS16-unsigned.ipa | awk '{print $1}')
+          jq -n --arg sha "$sha" --arg digest "$digest" --arg run "$GITHUB_RUN_ID" --arg version "$version" '{commit: $sha, sha256: $digest, run_id: $run, version: $version, minimum_os: "16.0"}' > manifest.json
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          printf 'Test IPA: commit %s, SHA256 %s\n' "$sha" "$digest" >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload test IPA and provenance
         uses: actions/upload-artifact@v4
         with:
-          name: BaiyunKeys-ipa
-          path: BaiyunKeys.ipa
-
+          name: BaiyunKeys-ios16-${{ steps.package.outputs.sha }}
+          path: |
+            BaiyunKeys-iOS16-unsigned.ipa
+            manifest.json
+          if-no-files-found: error
+          retention-days: 30
       - name: Upload build log
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: build-log
+          name: ios16-device-build-log
           path: build.log
+          if-no-files-found: ignore
+          retention-days: 30

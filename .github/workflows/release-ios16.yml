@@ -1,0 +1,75 @@
+name: Publish tested iOS 16 IPA
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'New release tag, e.g. v2.1.1-ios16'
+        type: string
+        required: true
+      tested_sha:
+        description: 'Exact 40-character main commit SHA used for the real-device test'
+        type: string
+        required: true
+      build_run_id:
+        description: 'Successful manual Build iOS 16 test IPA run ID on main'
+        type: string
+        required: true
+      tested:
+        description: 'I installed this exact IPA and completed iOS 16 real-device and authorization tests'
+        type: boolean
+        default: false
+        required: true
+
+permissions:
+  contents: read
+concurrency:
+  group: ios16-release
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/main' && github.repository == 'XiePolice/BaiyunKeys-iOS16' && inputs.tested
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: ios16-release
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - name: Verify reviewed build and publish exact tested artifact
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+          SHA: ${{ inputs.tested_sha }}
+          RUN: ${{ inputs.build_run_id }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-ios16$ ]]
+          [[ "$SHA" =~ ^[a-f0-9]{40}$ ]]
+          [[ "$RUN" =~ ^[0-9]+$ ]]
+          [[ "$SHA" == "$GITHUB_SHA" ]]
+          [[ "$(gh api "repos/$REPO/branches/main" --jq '.commit.sha')" == "$SHA" ]]
+          gh api "repos/$REPO/actions/runs/$RUN" > run.json
+          jq -e --arg sha "$SHA" '.head_sha == $sha and .head_branch == "main" and .event == "workflow_dispatch" and .conclusion == "success" and .status == "completed" and .path == ".github/workflows/build-ipa.yml"' run.json > /dev/null
+          gh run download "$RUN" --repo "$REPO" --name "BaiyunKeys-ios16-$SHA" --dir tested
+          cd tested
+          jq -e --arg sha "$SHA" --arg run "$RUN" '.commit == $sha and .run_id == $run and .minimum_os == "16.0" and (.sha256 | test("^[a-f0-9]{64}$"))' manifest.json > /dev/null
+          version=$(jq -r .version manifest.json)
+          [[ "$TAG" == "v$version-ios16" ]]
+          latest=$(gh api "repos/$REPO/releases/latest" --jq '.tag_name')
+          [[ "$latest" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-ios16$ ]]
+          [[ "$latest" != "$TAG" && "$(printf '%s\n%s\n' "$latest" "$TAG" | sort -V | tail -n1)" == "$TAG" ]]
+          digest=$(jq -r .sha256 manifest.json)
+          echo "$digest  BaiyunKeys-iOS16-unsigned.ipa" | sha256sum -c -
+          # Refuse to change an existing tag or release; do not rebuild the tested IPA.
+          if git ls-remote --exit-code "https://github.com/$REPO.git" "refs/tags/$TAG" >/dev/null; then
+            echo "::error::Tag already exists"; exit 1
+          else
+            rc=$?
+            [[ "$rc" == 2 ]] || exit "$rc"
+          fi
+          mv BaiyunKeys-iOS16-unsigned.ipa BaiyunKeys.ipa
+          gh release create "$TAG" BaiyunKeys.ipa manifest.json --repo "$REPO" --target "$SHA" --title "$TAG" --notes "iOS 16 compatibility release. Maintainer confirmed real-device testing of the exact unsigned IPA from Actions run $RUN. Commit: $SHA. SHA256: $digest."

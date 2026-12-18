@@ -1,0 +1,107 @@
+name: Sync official release
+
+on:
+  schedule:
+    - cron: '17 */6 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+concurrency:
+  group: upstream-release-sync
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    # Never let a manual run on a feature branch mutate repository refs.
+    if: github.ref == 'refs/heads/main' && github.repository == 'XiePolice/BaiyunKeys-iOS16'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      pull-requests: write
+    outputs:
+      candidate: ${{ steps.merge.outputs.candidate }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Fetch and stage official release
+        id: merge
+        env:
+          GH_TOKEN: ${{ github.token }}
+          UPSTREAM: YiwanGo/BaiyunKeys-iOS
+          BASELINE: 977b5559a3292b741046cec6f9505687ad5e9de8
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag=$(gh api "repos/$UPSTREAM/releases/latest" --jq '.tag_name')
+          [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::Unexpected release tag"; exit 1; }
+          branch="sync/upstream-$tag"
+          base=$(git rev-parse HEAD)
+          git fetch --no-tags "https://github.com/$UPSTREAM.git" "refs/tags/$tag"
+          upstream=$(git rev-parse 'FETCH_HEAD^{commit}')
+          git merge-base --is-ancestor "$BASELINE" "$base"
+          git merge-base --is-ancestor "$BASELINE" "$upstream"
+          if git merge-base --is-ancestor "$upstream" "$base"; then
+            echo "$tag already integrated." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          if git ls-remote --exit-code origin "refs/heads/$branch" >/dev/null; then
+            echo "$branch already exists; do not overwrite it. Resume manually if necessary." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          else
+            rc=$?
+            [[ "$rc" == 2 ]] || exit "$rc"
+          fi
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git config core.hooksPath /dev/null
+          gh auth setup-git
+          printf 'Official tag: %s\nOfficial SHA: %s\nLocal base: %s\nBranch: %s\n' "$tag" "$upstream" "$base" "$branch" > sync-report.txt
+          common=$(git merge-base "$base" "$upstream")
+          # Never import upstream CI, scripts in .github, or repository governance automatically.
+          if ! git diff --quiet "$common" "$upstream" -- .github; then
+            echo 'Upstream .github changed; human review required before importing.' >> sync-report.txt
+            git push origin "$base:refs/heads/$branch"
+            cat sync-report.txt >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+          if ! git merge --no-ff --no-commit "$upstream"; then
+            echo 'Merge failed; manually resolve before building.' >> sync-report.txt
+            git diff --name-only --diff-filter=U >> sync-report.txt
+            git merge --abort || git reset --hard "$base"
+            git push origin "$base:refs/heads/$branch"
+            cat sync-report.txt >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+          git commit -m "Merge upstream $tag ($upstream)"
+          candidate=$(git rev-parse HEAD)
+          git push origin "$candidate:refs/heads/$branch"
+          printf 'candidate=%s\n' "$candidate" >> "$GITHUB_OUTPUT"
+          printf 'Candidate SHA: %s\n' "$candidate" >> sync-report.txt
+          cat sync-report.txt >> "$GITHUB_STEP_SUMMARY"
+          # A generated PR may require a repository setting. The build uses workflow_call,
+          # so it does not depend on PR/push events from GITHUB_TOKEN.
+          if ! gh pr create --base main --head "$branch" --title "Review upstream $tag for iOS 16" --body "Automated merge candidate: $candidate. Review all code, including access-control and authentication changes, preserve iOS 16 support, inspect CI and test on a real iOS 16 device before merging. Use a merge commit (not squash/rebase). No automatic release."; then
+            echo "::warning::PR creation failed; create a PR manually from $branch."
+            echo "Create PR manually: https://github.com/$GITHUB_REPOSITORY/compare/main...$branch" >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - name: Save sync report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: upstream-sync-report
+          path: sync-report.txt
+          if-no-files-found: ignore
+          retention-days: 30
+  test-build:
+    needs: sync
+    if: needs.sync.outputs.candidate != ''
+    permissions:
+      contents: read
+    uses: ./.github/workflows/build-ipa.yml
+    with:
+      commit: ${{ needs.sync.outputs.candidate }}
