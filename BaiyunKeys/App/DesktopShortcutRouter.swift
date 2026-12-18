@@ -1,7 +1,7 @@
 import SwiftUI
 import UIKit
 
-/// Home Screen quick actions are navigation only. They never submit an unlock intent.
+/// Home Screen actions use the existing authenticated foreground unlock flow.
 @MainActor
 final class DesktopShortcutRouter: ObservableObject {
     static let shared = DesktopShortcutRouter()
@@ -9,7 +9,8 @@ final class DesktopShortcutRouter: ObservableObject {
     enum Destination: Equatable {
         case home
         case config
-        case door(String)
+        case door(String) // legacy Build 57 navigation-only item
+        case unlockDoor(String)
     }
 
     struct Request: Equatable {
@@ -18,42 +19,24 @@ final class DesktopShortcutRouter: ObservableObject {
     }
 
     @Published private(set) var pending: Request?
-    private(set) var navigationOnly = false
+    private(set) var explicitShortcutActive = false
     private(set) var activationID = UUID()
 
     private static let homeType = "com.example.baiyunkeys.navigation.home"
     private static let configType = "com.example.baiyunkeys.navigation.config"
     private static let doorType = "com.example.baiyunkeys.navigation.door"
+    private static let unlockDoorType = "com.example.baiyunkeys.shortcut.unlock"
 
     private init() {}
 
-    /// The Home Screen may display up to four app-provided actions. Never show keys,
-    /// MAC addresses, or names that could expose a person's physical location.
-    func sync(doors: [DoorConfig], elderMode: Bool, automaticMode: Bool) {
-        // Navigation shortcuts and automatic opening modes must not compete.
-        guard !automaticMode else {
-            UIApplication.shared.shortcutItems = []
-            return
+    /// Match upstream: show up to four usable configured doors, regardless of automatic mode.
+    func sync(doors: [DoorConfig]) {
+        UIApplication.shared.shortcutItems = doors.filter(\.isUsable).prefix(4).map { door in
+            UIApplicationShortcutItem(type: Self.unlockDoorType, localizedTitle: door.displayName,
+                                      localizedSubtitle: "开锁",
+                                      icon: UIApplicationShortcutIcon(type: .favorite),
+                                      userInfo: ["doorID": door.id as NSString])
         }
-        var items = [
-            UIApplicationShortcutItem(type: Self.homeType, localizedTitle: "打开首页",
-                                      localizedSubtitle: nil,
-                                      icon: UIApplicationShortcutIcon(systemImageName: "house"),
-                                      userInfo: nil)
-        ]
-        if !elderMode {
-            items.append(UIApplicationShortcutItem(type: Self.configType, localizedTitle: "打开配置",
-                                                   localizedSubtitle: nil,
-                                                   icon: UIApplicationShortcutIcon(systemImageName: "slider.horizontal.3"),
-                                                   userInfo: nil))
-        }
-        for (index, door) in doors.prefix(max(0, 4 - items.count)).enumerated() {
-            items.append(UIApplicationShortcutItem(type: Self.doorType, localizedTitle: "打开门禁 \(index + 1)",
-                                                   localizedSubtitle: "进入首页后手动操作",
-                                                   icon: UIApplicationShortcutIcon(systemImageName: "rectangle.portrait"),
-                                                   userInfo: ["doorID": door.id as NSString]))
-        }
-        UIApplication.shared.shortcutItems = items
     }
 
     @discardableResult
@@ -62,13 +45,21 @@ final class DesktopShortcutRouter: ObservableObject {
         switch item.type {
         case Self.homeType: destination = .home
         case Self.configType: destination = .config
+        case Self.unlockDoorType:
+            guard let doorID = item.userInfo?["doorID"] as? String, !doorID.isEmpty else {
+                explicitShortcutActive = true
+                activationID = UUID()
+                pending = nil
+                return false
+            }
+            destination = .unlockDoor(doorID)
         case Self.doorType:
             guard let doorID = item.userInfo?["doorID"] as? String, !doorID.isEmpty else { return false }
             destination = .door(doorID)
         default: return false
         }
         // Invalidate any delayed automatic action scheduled before the Quick Action callback.
-        navigationOnly = true
+        explicitShortcutActive = true
         activationID = UUID()
         pending = Request(destination: destination)
         return true
@@ -81,12 +72,12 @@ final class DesktopShortcutRouter: ObservableObject {
 
     func didEnterBackground() {
         pending = nil
-        navigationOnly = false
+        explicitShortcutActive = false
         activationID = UUID()
     }
 
     func permitsAutomaticAction(_ id: UUID) -> Bool {
-        !navigationOnly && activationID == id
+        !explicitShortcutActive && activationID == id
     }
 }
 
