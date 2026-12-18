@@ -1,23 +1,63 @@
-name: iOS 16 兼容性编译检查
+name: iOS 16 compatibility
 
 on:
+  pull_request:
+    branches: [main]
   push:
-    branches: [ main ]
+    branches: [main]
   workflow_dispatch:
+  workflow_call:
+    inputs:
+      commit:
+        type: string
+        required: true
+
+permissions:
+  contents: read
 
 jobs:
-  build:
+  check:
     runs-on: macos-15
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
-
-      - name: 编译检查iOS 16 API兼容性
+        with:
+          ref: ${{ inputs.commit || github.sha }}
+          persist-credentials: false
+      - name: Select Xcode 16.4
+        run: sudo xcode-select -s /Applications/Xcode_16.4.app
+      - name: Check actual deployment target
+        shell: bash
         run: |
-          xcodebuild build \
-            -project "BaiyunKeys.xcodeproj" \
-            -scheme "BaiyunKeys" \
-            -sdk iphonesimulator \
-            -destination "generic/platform=iOS Simulator" \
-            IPHONEOS_DEPLOYMENT_TARGET=16.0 \
-            CODE_SIGNING_REQUIRED=NO \
-            CODE_SIGN_IDENTITY=""
+          set -euo pipefail
+          xcodebuild -project BaiyunKeys.xcodeproj -scheme BaiyunKeys -configuration Release -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' -showBuildSettings -json > settings.json
+          python3 - <<'PY'
+          import json
+          settings = json.load(open('settings.json'))
+          apps = [x['buildSettings'] for x in settings if x['buildSettings'].get('WRAPPER_EXTENSION') == 'app']
+          assert apps, 'No application target found'
+          for app in apps:
+              assert app.get('IPHONEOS_DEPLOYMENT_TARGET') == '16.0', f"Unexpected deployment target: {app.get('IPHONEOS_DEPLOYMENT_TARGET')}"
+          PY
+      - name: Flag common iOS 17 API references for review
+        shell: bash
+        run: |
+          grep -REn '@Observable\b|@ObservationIgnored\b|\.sensoryFeedback\b|\.snappy\b' BaiyunKeys --include='*.swift' > ios17-review.txt || true
+          if [[ -s ios17-review.txt ]]; then
+            echo "::warning::Review flagged API references. Availability guards may make these valid."
+          fi
+      - name: Compile for iOS Simulator
+        shell: bash
+        run: |
+          set -o pipefail
+          xcodebuild build -project BaiyunKeys.xcodeproj -scheme BaiyunKeys -configuration Release -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' -derivedDataPath build-check CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" 2>&1 | tee check.log
+      - name: Save compatibility logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios16-check-logs
+          path: |
+            check.log
+            ios17-review.txt
+          if-no-files-found: ignore
+          retention-days: 30
