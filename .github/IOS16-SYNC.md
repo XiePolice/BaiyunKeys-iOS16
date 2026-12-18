@@ -7,7 +7,7 @@ At configuration time main was `4b8e694bc01e00ff97f83dde6a7a26b519b6edac`; offic
 
 ## Activation after review
 
-1. Review and merge the configuration PR manually. Scheduled workflows only run from the default branch. They run at minute 17 every six hours UTC (02:17, 08:17, 14:17, 20:17 China time), subject to GitHub delays.
+1. Review and merge the configuration PR manually. Scheduled workflows only run from the default branch. They run every Monday at 01:17 UTC (09:17 China time), subject to GitHub delays.
 2. Settings > Actions > General > Workflow permissions: allow Actions to create and approve pull requests (the workflow only creates PRs and never approves them). If unavailable, manually create a PR for the candidate branch.
 3. Protect main from force pushes/deletion; require PR and successful compatibility checks as appropriate. Use **Create a merge commit**, not squash or rebase, for upstream PRs so the upstream ancestry is recorded and subsequent runs skip already integrated commits.
 4. Settings > Environments > create `ios16-release`; restrict deployments to main and configure a required reviewer if available. A sole maintainer should not enable prevention of self-review unless another reviewer is available. The workflow's typed true/false assertion is always required; environment protection is not automatically configured by YAML.
