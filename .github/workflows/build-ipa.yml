@@ -1,6 +1,9 @@
 name: Build iOS 16 test IPA
 
 on:
+  # Manual repairs pushed to sync branches should build a test artifact automatically.
+  push:
+    branches: ['sync/upstream-v*']
   workflow_dispatch:
   workflow_call:
     inputs:

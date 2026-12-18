@@ -1,4 +1,7 @@
 import SwiftUI
+import AVFoundation
+import CoreBluetooth
+import LocalAuthentication
 
 private let webVersionURL = URL(string: "https://baiyunkeys-web.pages.dev/")!
 // 【修改说明】：这里已改为你自己的仓库地址
@@ -9,6 +12,8 @@ struct ConfigView: View {
     @EnvironmentObject private var unlocker: UnlockService
     @Environment(\.openURL) private var openURL
 
+    @AppStorage("autoCheckUpdate") private var autoCheckUpdate = false
+    @AppStorage("updateBadge") private var updateBadge = false
     @State private var editing: DoorConfig?
     @State private var phone = ""
     @State private var idCard = ""
@@ -384,6 +389,10 @@ struct ConfigView: View {
                 StepperRow(title: "单次连接超时", subtitle: "单次连接的等待上限", unit: " 秒",
                            value: $store.scanTimeout, range: AppStore.scanTimeoutRange)
                 FlatToggle(title: "保存开锁记录", subtitle: "关掉后不再记录新的开锁结果；已有记录保留", isOn: $store.saveHistory)
+                FlatToggle(title: "自动检查更新", subtitle: "开启后每周静默检查一次，仅提示新版，不自动下载或安装", isOn: $autoCheckUpdate)
+                    .onChange(of: autoCheckUpdate) { enabled in
+                        if !enabled { updateBadge = false }
+                    }
             }
 
             Divider().overlay(Theme.separator)
@@ -442,6 +451,9 @@ struct ConfigView: View {
                 aboutRow("App 版本", Self.appVersion)
                 aboutRow("iOS 版本", UIDevice.current.systemVersion)
                 aboutRow("蓝牙状态", unlocker.bluetoothStatus)
+                aboutRow("蓝牙权限", bluetoothPermissionLabel)
+                aboutRow("相机权限", cameraPermissionLabel)
+                aboutRow("生物识别", biometricAvailabilityLabel)
             }
 
             Text("本 App 只在本机复用你已获授权的门禁凭据，不含任何破解或绕过逻辑，也不会把门禁参数上传到任何服务器。")
@@ -461,6 +473,33 @@ struct ConfigView: View {
                 }
             }
         }
+    }
+
+    // 只读取系统权限状态。不在进入配置页时主动申请权限或更改认证门槛。
+    private var bluetoothPermissionLabel: String {
+        switch CBManager.authorization {
+        case .allowedAlways: return "已授权"
+        case .notDetermined: return "未请求"
+        case .denied: return "未授权"
+        case .restricted: return "受限"
+        @unknown default: return "不可用"
+        }
+    }
+
+    private var cameraPermissionLabel: String {
+        switch AVCaptureDevice.authorizationStatus(for: .video) {
+        case .authorized: return "已授权"
+        case .notDetermined: return "未请求"
+        case .denied: return "未授权"
+        case .restricted: return "受限"
+        @unknown default: return "不可用"
+        }
+    }
+
+    private var biometricAvailabilityLabel: String {
+        var error: NSError?
+        return LAContext().canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: &error)
+            ? "可用" : "未启用或设备不支持"
     }
 
     private func aboutRow(_ key: String, _ value: String) -> some View {

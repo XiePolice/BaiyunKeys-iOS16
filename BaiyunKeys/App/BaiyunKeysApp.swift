@@ -2,6 +2,8 @@ import SwiftUI
 
 @main
 struct BaiyunKeysApp: App {
+    @UIApplicationDelegateAdaptor(DesktopShortcutAppDelegate.self) private var desktopShortcutDelegate
+    @StateObject private var desktopShortcuts = DesktopShortcutRouter.shared
     @StateObject private var store = AppStore()
     @StateObject private var unlocker = UnlockService()
 
@@ -40,6 +42,7 @@ struct BaiyunKeysApp: App {
             RootView()
                 .environmentObject(store)
                 .environmentObject(unlocker)
+                .environmentObject(desktopShortcuts)
                 .tint(Theme.brand)
                 .onOpenURL(perform: handleIncomingURL)
         }

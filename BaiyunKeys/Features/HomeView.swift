@@ -14,6 +14,9 @@ struct HomeView: View {
     /// 开启快速模式前的确认弹窗（说明行为 + 单门锁的速度警告）
     @State private var showQuickModeSetup = false
     /// 版本更新检查状态
+    @AppStorage("autoCheckUpdate") private var autoCheckUpdate = false
+    @AppStorage("lastUpdateCheckAtSeconds") private var lastUpdateCheckAtSeconds = 0.0
+    @AppStorage("updateBadge") private var updateBadge = false
     @State private var checkingUpdate = false
     @State private var showUpdateSheet = false
     @State private var latestRelease: UpdateChecker.Release?
@@ -62,6 +65,14 @@ struct HomeView: View {
                                            ? .linear(duration: 1).repeatForever(autoreverses: false)
                                            : .default,
                                            value: checkingUpdate)
+                                .overlay(alignment: .topTrailing) {
+                                    if autoCheckUpdate && updateBadge {
+                                        Circle()
+                                            .fill(Theme.danger)
+                                            .frame(width: 8, height: 8)
+                                            .offset(x: 5, y: -5)
+                                    }
+                                }
                         }
                         .tint(Theme.textSecondary)
                         .disabled(checkingUpdate)
@@ -117,6 +128,9 @@ struct HomeView: View {
                     .tint(Theme.textSecondary)
                 }
             }
+        }
+        .task(id: autoCheckUpdate) {
+            await silentCheckForUpdateIfNeeded()
         }
         .overlay(alignment: .top) {
             if let homeToast {
@@ -273,6 +287,24 @@ struct HomeView: View {
 
     // MARK: - 版本检查
 
+    /// 查询的仍然是本兼容版的既有更新源；不下载或安装任何内容。
+    @MainActor
+    private func silentCheckForUpdateIfNeeded() async {
+        guard autoCheckUpdate, !checkingUpdate else { return }
+        let now = Date().timeIntervalSince1970
+        guard lastUpdateCheckAtSeconds <= 0 || now < lastUpdateCheckAtSeconds
+                || now - lastUpdateCheckAtSeconds >= 7 * 24 * 60 * 60 else { return }
+        lastUpdateCheckAtSeconds = now
+        do {
+            let release = try await UpdateChecker.fetchLatest()
+            guard !Task.isCancelled, autoCheckUpdate else { return }
+            updateBadge = UpdateChecker.isNewer(latest: release.tag, current: Self.currentAppVersion)
+        } catch {
+            // 静默失败不弹窗，仍可手动检查。
+        }
+    }
+
+    @MainActor
     private func checkForUpdate() async {
         guard !checkingUpdate else { return }
         checkingUpdate = true
@@ -281,6 +313,8 @@ struct HomeView: View {
 
         do {
             let release = try await UpdateChecker.fetchLatest()
+            lastUpdateCheckAtSeconds = Date().timeIntervalSince1970
+            updateBadge = false
             let current = Self.currentAppVersion
             if UpdateChecker.isNewer(latest: release.tag, current: current) {
                 latestRelease = release
@@ -542,10 +576,10 @@ struct HomeView: View {
         Card {
             EmptyStateView(
                 symbol: "key.slash",
-                title: "还没有门禁参数",
-                message: "前往「配置」页，通过自动获取或手动录入你的门禁信息。"
+                title: "尚未配置门禁",
+                message: "到「配置」页新增一套参数，或导入已有配置。"
             )
-            FilledButton(title: "去配置门禁", symbol: "arrow.right") {
+            FilledButton(title: "去配置", symbol: "arrow.right") {
                 selectedTab = .config
             }
         }
