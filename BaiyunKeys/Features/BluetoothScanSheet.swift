@@ -7,7 +7,8 @@ struct BluetoothScanSheet: View {
     let fallbackStatus: String
 
     @Environment(\.dismiss) private var dismiss
-    @State private var scanner = BluetoothScanner()
+    @StateObject private var scanner = BluetoothScanner()
+    @State private var scanWaitElapsed = false
 
     private var sorted: [BluetoothScanner.Discovery] {
         scanner.discoveries.sorted { $0.rssi > $1.rssi }
@@ -55,7 +56,21 @@ struct BluetoothScanSheet: View {
                 }
             }
         }
-        .onAppear { scanner.start() }
+        .onAppear {
+            scanWaitElapsed = false
+            scanner.start()
+        }
+        .task {
+            // Give nearby peripherals a short discovery window before showing the
+            // no-results guidance. The task is cancelled automatically on dismissal.
+            do {
+                try await Task.sleep(nanoseconds: 8_000_000_000)
+            } catch {
+                return
+            }
+            guard scanner.discoveries.isEmpty, scanner.issue == nil else { return }
+            scanWaitElapsed = true
+        }
         .onDisappear { scanner.stop() }
     }
 
@@ -72,10 +87,28 @@ struct BluetoothScanSheet: View {
 
     private var emptyState: some View {
         VStack(spacing: 8) {
-            ProgressView()
-            Text("尚未扫描到设备，靠近门锁再看看。")
-                .font(.system(size: 12))
-                .foregroundStyle(Theme.textSecondary)
+            if scanner.isScanning && !scanWaitElapsed {
+                ProgressView()
+                Text("正在扫描附近蓝牙设备…")
+                    .font(.system(size: 12))
+                    .foregroundStyle(Theme.textSecondary)
+            } else if scanner.isScanning {
+                Image(systemName: "dot.radiowaves.left.and.right")
+                    .font(.system(size: 24))
+                    .foregroundStyle(Theme.textSecondary)
+                Text("暂未发现设备")
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(Theme.textPrimary)
+                Text("请靠近门锁，并确认门锁已唤醒。扫描仍在继续。")
+                    .font(.system(size: 12))
+                    .foregroundStyle(Theme.textSecondary)
+                    .multilineTextAlignment(.center)
+            } else {
+                ProgressView()
+                Text("正在等待蓝牙就绪…")
+                    .font(.system(size: 12))
+                    .foregroundStyle(Theme.textSecondary)
+            }
         }
         .frame(maxWidth: .infinity)
         .padding(.vertical, 30)
