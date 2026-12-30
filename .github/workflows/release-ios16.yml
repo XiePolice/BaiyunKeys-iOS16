@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'New release tag, e.g. v2.1.1-ios16'
+        description: 'New release tag, e.g. v2.1.2-ios16'
         type: string
         required: true
       tested_sha:
