@@ -1,9 +1,9 @@
 name: Build iOS 16 test IPA
 
 on:
-  # Manual repairs pushed to sync branches should build a test artifact automatically.
+  # Build test artifacts for upstream sync and isolated Bluetooth bug-fix branches.
   push:
-    branches: ['sync/upstream-v*']
+    branches: ['sync/upstream-v*', 'bugfix/bluetooth-scan-results']
   workflow_dispatch:
   workflow_call:
     inputs:
