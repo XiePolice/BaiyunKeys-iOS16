@@ -321,6 +321,7 @@ struct ConfigView: View {
                     lines.append("响应字段名（不含字段值）：\(diagnostics.responseFieldNames.joined(separator: ", "))")
                 }
                 lines.append("MAC：缺失 \(diagnostics.missingMacCount) 条，格式异常 \(diagnostics.invalidMacCount) 条；Key：缺失 \(diagnostics.missingKeyCount) 条，格式异常 \(diagnostics.invalidKeyCount) 条。")
+                lines.append(contentsOf: diagnostics.keyShapeSummary.map { "Key 结构（不含内容）：\($0)" })
                 lines.append("缺少蓝牙名称 \(diagnostics.missingBluetoothNameCount) 条。")
             } else {
                 lines.append("当前加密获取通道未接入字段级诊断。")
