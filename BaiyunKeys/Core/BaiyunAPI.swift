@@ -28,6 +28,7 @@ enum BaiyunAPI {
     /// Only aggregate, non-sensitive counts are retained for troubleshooting.
     struct GuardFetchDiagnostics {
         let responseCount: Int
+        let responseFieldNames: [String]
         let identifiedCount: Int
         let missingMacCount: Int
         let invalidMacCount: Int
@@ -129,7 +130,7 @@ enum BaiyunAPI {
             collected = obj
         }
 
-        return mapGuards(collected)
+        return mapGuards(collected, responseFieldNames: fieldNames(in: response))
     }
 
     static func logout(auth: Auth) async {
@@ -183,7 +184,7 @@ enum BaiyunAPI {
             throw Failure.server(string(first["resp_msg"]).nonEmpty ?? "获取门禁列表失败")
         }
         let dataList = (first["data_list"] as? [[String: Any]]) ?? []
-        return mapGuards(dataList)
+        return mapGuards(dataList, responseFieldNames: fieldNames(in: first))
     }
 
     // MARK: - 新接口：加密版（手机号 + OpenID + 本地 SM2 密钥对）
@@ -348,7 +349,8 @@ enum BaiyunAPI {
     /// - 过滤：丢掉 MAC 或 Key 为空的
     /// Maps the official response while collecting aggregate validation counts only.
     /// Never logs or stores raw response fields such as MAC addresses, Keys, tokens or IDs.
-    private static func mapGuards(_ list: [[String: Any]]) -> GuardFetchResult {
+    private static func mapGuards(_ list: [[String: Any]],
+                                  responseFieldNames: [String]) -> GuardFetchResult {
         var entrances: [Entrance] = []
         var missingMacCount = 0
         var invalidMacCount = 0
@@ -399,6 +401,7 @@ enum BaiyunAPI {
 
         let diagnostics = GuardFetchDiagnostics(
             responseCount: list.count,
+            responseFieldNames: responseFieldNames,
             identifiedCount: entrances.count,
             missingMacCount: missingMacCount,
             invalidMacCount: invalidMacCount,
@@ -407,6 +410,28 @@ enum BaiyunAPI {
             missingBluetoothNameCount: missingBluetoothNameCount
         )
         return GuardFetchResult(entrances: entrances, diagnostics: diagnostics)
+    }
+
+    /// Returns field names only (never values) to identify response-schema changes safely.
+    private static func fieldNames(in node: Any) -> [String] {
+        var names = Set<String>()
+
+        func walk(_ value: Any, depth: Int) {
+            guard depth <= 8 else { return }
+            if let dictionary = value as? [String: Any] {
+                for (key, nested) in dictionary {
+                    names.insert(key)
+                    walk(nested, depth: depth + 1)
+                }
+            } else if let array = value as? [Any] {
+                for nested in array.prefix(20) {
+                    walk(nested, depth: depth + 1)
+                }
+            }
+        }
+
+        walk(node, depth: 0)
+        return names.sorted().prefix(24).map { $0 }
     }
 
     /// 接口把门禁数组藏在嵌套的 `obj.data_list` 里，递归收集。
