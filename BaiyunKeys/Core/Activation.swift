@@ -25,7 +25,7 @@ enum Activation {
                 let code = handshakeCode.isEmpty ? "未返回" : handshakeCode
                 let lengths = ciphertextHexLengths.map(String.init).joined(separator: ",")
                 if localSM2SelfTestPassed {
-                    return "SM2 解密校验失败（本机标准向量自检通过；公钥登记响应码：\\(code)；密文 HEX 长度：\\(lengths)）。本机算法已通过标准测试，但服务器密文的 C3 校验未通过，需进一步确认服务器是否实际使用了本次登记的公钥。"
+                    return "SM2 解密校验失败（本机标准向量自检通过；公钥登记响应码：\(code)；密文 HEX 长度：\(lengths)）。本机算法已通过标准测试，但服务器密文的 C3 校验未通过，需进一步确认服务器是否实际使用了本次登记的公钥。"
                 }
                 return "SM2 解密校验失败：本机标准向量自检未通过，需先修复本机 SM2 实现"
             case .noUsableGuards:      return "获取失败,服务器未返回任何可用门禁"
