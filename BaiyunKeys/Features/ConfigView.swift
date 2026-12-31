@@ -219,7 +219,7 @@ struct ConfigView: View {
                             .font(.system(size: 12))
                             .foregroundStyle(Theme.textSecondary)
                     } else {
-                        Text("本机 SM2 密钥已就绪，私钥保存在 iOS 钥匙串中。公钥：\\(store.smPublicKey.prefix(14))…")
+                        Text("本机 SM2 密钥已就绪，私钥保存在 iOS 钥匙串中。公钥：\(store.smPublicKey.prefix(14))…")
                             .font(.system(size: 12))
                             .foregroundStyle(Theme.textSecondary)
                     }
@@ -309,7 +309,7 @@ struct ConfigView: View {
 
             let pairMatches: Bool
             if publicKey.count == 130, privateKey.count == 64,
-               publicKey.hasPrefix("04"), privateKey.allSatisfy(\\.isHexDigit) {
+               publicKey.hasPrefix("04"), privateKey.allSatisfy({ $0.isHexDigit }) {
                 pairMatches = SM2.getPublicKeyFromPrivateKey(privateKey).uppercased()
                     == publicKey.uppercased()
             } else {
