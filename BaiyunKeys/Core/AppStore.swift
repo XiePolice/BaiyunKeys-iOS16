@@ -195,7 +195,7 @@ final class AppStore: ObservableObject {
     /// SM2 私钥只从 Keychain 读取；禁止写入 UserDefaults。
     @Published private(set) var smPrivateKey: String
 
-    /// 保存一组匹配的 SM2 密钥。先验证公私钥配对，再安全写入私钥。
+    /// 保存已在后台完成配对校验的 SM2 密钥；私钥只写入 Keychain。
     func storeSM2KeyPair(publicKey: String, privateKey: String) throws {
         let normalizedPublic = publicKey.trimmingCharacters(in: .whitespaces).uppercased()
         let normalizedPrivate = privateKey.trimmingCharacters(in: .whitespaces).lowercased()
