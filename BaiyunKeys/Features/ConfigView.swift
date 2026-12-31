@@ -317,6 +317,9 @@ struct ConfigView: View {
             var lines: [String] = []
             if let diagnostics = apiDiagnostics {
                 lines.append("服务器列表返回 \(diagnostics.responseCount) 条，识别出 MAC 和 Key 均非空的 \(diagnostics.identifiedCount) 条。")
+                if !diagnostics.responseFieldNames.isEmpty {
+                    lines.append("响应字段名（不含字段值）：\(diagnostics.responseFieldNames.joined(separator: ", "))")
+                }
                 lines.append("MAC：缺失 \(diagnostics.missingMacCount) 条，格式异常 \(diagnostics.invalidMacCount) 条；Key：缺失 \(diagnostics.missingKeyCount) 条，格式异常 \(diagnostics.invalidKeyCount) 条。")
                 lines.append("缺少蓝牙名称 \(diagnostics.missingBluetoothNameCount) 条。")
             } else {
