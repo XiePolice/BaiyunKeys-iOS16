@@ -35,7 +35,7 @@ enum Activation {
     static func registerPublicKey(openId: String, smPublicKey: String) async throws -> String {
         let pub = smPublicKey.trimmingCharacters(in: .whitespaces).uppercased()
         guard pub.count == 130, pub.hasPrefix("04"),
-              pub.allSatisfy(\\.isHexDigit) else {
+              pub.allSatisfy({ $0.isHexDigit }) else {
             throw Failure.invalidPublicKey
         }
 
@@ -60,10 +60,10 @@ enum Activation {
         let priv = smPrivateKey.trimmingCharacters(in: .whitespaces)
             .lowercased()
             .filter { $0.isHexDigit }
-        guard pub.count == 130, pub.hasPrefix("04"), pub.allSatisfy(\\.isHexDigit) else {
+        guard pub.count == 130, pub.hasPrefix("04"), pub.allSatisfy({ $0.isHexDigit }) else {
             throw Failure.invalidPublicKey
         }
-        guard priv.count == 64, priv.allSatisfy(\\.isHexDigit) else {
+        guard priv.count == 64, priv.allSatisfy({ $0.isHexDigit }) else {
             throw Failure.invalidPrivateKey
         }
         let derivedPublic = SM2.getPublicKeyFromPrivateKey(priv).uppercased()
