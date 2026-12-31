@@ -447,6 +447,21 @@ struct SM2 {
         return String(bytes: msg, encoding: .utf8) ?? ""
     }
 
+    /// 固定 SM2 标准向量自检：同时校验曲线标量乘法、C1C3C2 解析、SM3 与 KDF。
+    /// 测试密钥和密文均为公开测试向量，不包含用户或门禁密钥。
+    static let interoperabilitySelfTestPassed: Bool = {
+        let privateKey = "3945208F7B2144B13F36E38AC6D39F95889393692860B51A42FB81EF4DF7C5B8"
+        let expectedPublicKey = "0409F9DF311E5421A150DD7D161E4BC5C672179FAD1833FC076BB08FF356F35020CCEA490CE26775A52DC6EA718CC1AA600AED05FBF35E084A6632F6072DA9AD13"
+        guard getPublicKeyFromPrivateKey(privateKey).uppercased() == expectedPublicKey else {
+            return false
+        }
+
+        // C1C3C2 vector (uncompressed-point 04 prefix removed for doDecrypt input).
+        let cipher = "04EBFC718E8D1798620432268E77FEB6415E2EDE0E073C0F4F640ECD2E149A73E858F9D81E5430A57B36DAAB8F950A3C64E6EE6A63094D99283AFF767E124DF059983C18F809E262923C53AEC295D30383B54E39D609D160AFCB1908D0BD876621886CA989CA9C7D58087307CA93092D651EFA"
+        let recovered = doDecrypt(cipher, privateKey: privateKey, cipherMode: 0, output: "array") as? [UInt8] ?? []
+        return recovered == Array("encryption standard".utf8)
+    }()
+
     // MARK: 签名
     static func doSignature(_ msg: [UInt8], privateKey: String,
                             der: Bool = false, hash: Bool = true,
