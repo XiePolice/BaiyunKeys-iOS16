@@ -110,9 +110,12 @@ enum Keychain {
         var item: CFTypeRef?
         let status = SecItemCopyMatching(query as CFDictionary, &item)
         if status == errSecItemNotFound { return nil }
-        guard status == errSecSuccess, let data = item as? Data,
-              let value = String(data: data, encoding: .utf8) else {
+        guard status == errSecSuccess else {
             throw SecureKeychainError.readFailed(status)
+        }
+        guard let data = item as? Data,
+              let value = String(data: data, encoding: .utf8) else {
+            throw SecureKeychainError.invalidEncoding
         }
         return value
     }
