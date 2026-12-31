@@ -9,6 +9,7 @@ enum Activation {
     enum Failure: LocalizedError {
         case invalidPublicKey
         case invalidPrivateKey
+        case keyPairMismatch
         case allDecryptionFailed
         case noUsableGuards
 
@@ -16,6 +17,7 @@ enum Activation {
             switch self {
             case .invalidPublicKey:    return "SM2 公钥格式不对（应为 130 字符 hex,04 开头）"
             case .invalidPrivateKey:   return "SM2 私钥格式不对（应为 64 字符 hex）"
+            case .keyPairMismatch:     return "SM2 公钥与私钥不匹配，请重新生成密钥对"
             case .allDecryptionFailed: return "全部密文解密失败,公/私钥可能对不上"
             case .noUsableGuards:      return "获取失败,服务器未返回任何可用门禁"
             }
@@ -28,7 +30,25 @@ enum Activation {
         return clean.count >= 16 && clean.count <= 32 && clean.count % 2 == 0
     }
 
-    /// 一次性走完整套流程。
+    /// Register the locally generated public key with the official service.
+    /// The private key is never sent to the server.
+    static func registerPublicKey(openId: String, smPublicKey: String) async throws {
+        let pub = smPublicKey.trimmingCharacters(in: .whitespaces).uppercased()
+        guard pub.count == 130, pub.hasPrefix("04"),
+              pub.allSatisfy(\\.isHexDigit) else {
+            throw Failure.invalidPublicKey
+        }
+
+        let accessToken = try await BaiyunAPI.checkState(openId: openId)
+        _ = try await BaiyunAPI.goHomeServiceLogin(
+            openId: openId,
+            loginToken: "",
+            smPublicKey: pub,
+            accessToken: accessToken
+        )
+    }
+
+    /// Register the local public key, fetch the encrypted list, then decrypt locally.
     static func fetchDecryptedGuards(
         phone: String,
         openId: String,
@@ -39,14 +59,18 @@ enum Activation {
         let priv = smPrivateKey.trimmingCharacters(in: .whitespaces)
             .lowercased()
             .filter { $0.isHexDigit }
-        guard pub.count == 130, pub.hasPrefix("04") else { throw Failure.invalidPublicKey }
-        guard priv.count == 64 else { throw Failure.invalidPrivateKey }
+        guard pub.count == 130, pub.hasPrefix("04"), pub.allSatisfy(\\.isHexDigit) else {
+            throw Failure.invalidPublicKey
+        }
+        guard priv.count == 64, priv.allSatisfy(\\.isHexDigit) else {
+            throw Failure.invalidPrivateKey
+        }
+        let derivedPublic = SM2.getPublicKeyFromPrivateKey(priv).uppercased()
+        guard derivedPublic == pub.uppercased() else {
+            throw Failure.keyPairMismatch
+        }
 
-        let accessToken = try await BaiyunAPI.checkState(openId: openId)
-        _ = try await BaiyunAPI.goHomeServiceLogin(
-            openId: openId, loginToken: "",
-            smPublicKey: pub, accessToken: accessToken
-        )
+        try await registerPublicKey(openId: openId, smPublicKey: pub)
 
         let encrypted = try await BaiyunAPI.encryptedEntranceGuards(
             phone: phone, accessToken: accessToken
@@ -70,7 +94,8 @@ enum Activation {
             do {
                 let plaintextHex = try decrypt(item.encryptedKey, priv)
                 let key = plaintextHex.uppercased().filter { $0.isHexDigit }
-                guard !key.isEmpty else { continue }
+                // A successful decrypt is not sufficient: only a valid door Key may be stored.
+                guard Hex.isValidKey(key) else { continue }
                 results.append(BaiyunAPI.Entrance(
                     name: item.name, mac: item.mac,
                     key: key, bluetoothName: item.bluetoothName
