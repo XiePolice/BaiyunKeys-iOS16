@@ -10,7 +10,8 @@ enum Activation {
         case invalidPublicKey
         case invalidPrivateKey
         case keyPairMismatch
-        case allDecryptionFailed
+        case localSM2SelfTestFailed
+        case allDecryptionFailed(localSM2SelfTestPassed: Bool, handshakeCode: String, ciphertextHexLengths: [Int])
         case noUsableGuards
 
         var errorDescription: String? {
@@ -18,7 +19,15 @@ enum Activation {
             case .invalidPublicKey:    return "SM2 公钥格式不对（应为 130 字符 hex,04 开头）"
             case .invalidPrivateKey:   return "SM2 私钥格式不对（应为 64 字符 hex）"
             case .keyPairMismatch:     return "SM2 公钥与私钥不匹配，请重新生成密钥对"
-            case .allDecryptionFailed: return "SM2 解密校验失败：请确认服务器密文格式，以及服务器登记的公钥是否与本机私钥匹配"
+            case .localSM2SelfTestFailed:
+                return "本机 SM2 标准向量自检失败：当前解密实现未通过标准 C1C3C2 测试，暂不请求服务器"
+            case let .allDecryptionFailed(localSM2SelfTestPassed, handshakeCode, ciphertextHexLengths):
+                let code = handshakeCode.isEmpty ? "未返回" : handshakeCode
+                let lengths = ciphertextHexLengths.map(String.init).joined(separator: ",")
+                if localSM2SelfTestPassed {
+                    return "SM2 解密校验失败（本机标准向量自检通过；公钥登记响应码：\\(code)；密文 HEX 长度：\\(lengths)）。本机算法已通过标准测试，但服务器密文的 C3 校验未通过，需进一步确认服务器是否实际使用了本次登记的公钥。"
+                }
+                return "SM2 解密校验失败：本机标准向量自检未通过，需先修复本机 SM2 实现"
             case .noUsableGuards:      return "获取失败,服务器未返回任何可用门禁"
             }
         }
@@ -32,7 +41,7 @@ enum Activation {
 
     /// Register the locally generated public key with the official service.
     /// The private key is never sent to the server.
-    static func registerPublicKey(openId: String, smPublicKey: String) async throws -> String {
+    static func registerPublicKey(openId: String, smPublicKey: String) async throws -> (accessToken: String, handshakeCode: String) {
         let pub = smPublicKey.trimmingCharacters(in: .whitespaces).uppercased()
         guard pub.count == 130, pub.hasPrefix("04"),
               pub.allSatisfy({ $0.isHexDigit }) else {
@@ -40,13 +49,13 @@ enum Activation {
         }
 
         let accessToken = try await BaiyunAPI.checkState(openId: openId)
-        _ = try await BaiyunAPI.goHomeServiceLogin(
+        let registration = try await BaiyunAPI.goHomeServiceLogin(
             openId: openId,
             loginToken: "",
             smPublicKey: pub,
             accessToken: accessToken
         )
-        return accessToken
+        return (accessToken, registration.responseCode)
     }
 
     /// Register the local public key, fetch the encrypted list, then decrypt locally.
@@ -66,15 +75,20 @@ enum Activation {
         guard priv.count == 64, priv.allSatisfy({ $0.isHexDigit }) else {
             throw Failure.invalidPrivateKey
         }
+        let selfTestPassed = await Task.detached(priority: .userInitiated) {
+            SM2.interoperabilitySelfTestPassed
+        }.value
+        guard selfTestPassed else { throw Failure.localSM2SelfTestFailed }
+
         let derivedPublic = SM2.getPublicKeyFromPrivateKey(priv).uppercased()
         guard derivedPublic == pub.uppercased() else {
             throw Failure.keyPairMismatch
         }
 
-        let accessToken = try await registerPublicKey(openId: openId, smPublicKey: pub)
+        let registration = try await registerPublicKey(openId: openId, smPublicKey: pub)
 
         let encrypted = try await BaiyunAPI.encryptedEntranceGuards(
-            phone: phone, accessToken: accessToken
+            phone: phone, accessToken: registration.accessToken
         )
 
         var results: [BaiyunAPI.Entrance] = []
@@ -107,7 +121,14 @@ enum Activation {
         }
 
         if !encrypted.isEmpty, results.isEmpty {
-            throw encryptedCount > 0 ? Failure.allDecryptionFailed : Failure.noUsableGuards
+            let lengths = Array(Set(encrypted.map { $0.encryptedKey.count })).sorted()
+            throw encryptedCount > 0
+                ? Failure.allDecryptionFailed(
+                    localSM2SelfTestPassed: selfTestPassed,
+                    handshakeCode: registration.handshakeCode,
+                    ciphertextHexLengths: lengths
+                )
+                : Failure.noUsableGuards
         }
         return results
     }
