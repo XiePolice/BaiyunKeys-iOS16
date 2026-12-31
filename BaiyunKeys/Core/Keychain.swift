@@ -12,9 +12,9 @@ enum SecureKeychainError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .saveFailed(let status):
-            return "SM2 私钥写入钥匙串失败（错误码：\\(status)）"
+            return "SM2 私钥写入钥匙串失败（错误码：\(status)）"
         case .readFailed(let status):
-            return "SM2 私钥读取失败（错误码：\\(status)）"
+            return "SM2 私钥读取失败（错误码：\(status)）"
         case .invalidEncoding:
             return "SM2 私钥编码无效"
         }
