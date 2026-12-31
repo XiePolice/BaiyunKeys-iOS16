@@ -18,8 +18,6 @@ struct ConfigView: View {
     @State private var phone = ""
     @State private var idCard = ""
     @State private var openIdInput = ""
-    @State private var smPublicKeyInput = ""
-    @State private var smPrivateKeyInput = ""
     @State private var fetching = false
     @State private var fetchDiagnosticText = ""
     @State private var toast: Toast?
@@ -215,9 +213,27 @@ struct ConfigView: View {
 
                 case .openid_sm2:
                     FlatField(title: "微信 OpenID", placeholder: "请输入本人的微信 OpenID", text: $openIdInput)
-                    FlatField(title: "SM2 公钥", placeholder: "04 开头，130 字符 hex", text: $smPublicKeyInput, monospaced: true)
-                    FlatField(title: "SM2 私钥", placeholder: "64 字符 hex", text: $smPrivateKeyInput, monospaced: true)
-                    Text("把本地生成的 SM2 公钥告诉服务器，之后服务器返回的每把门禁 key 都用这个公钥加密，本机用对应 SM2 私钥解回明文。公/私钥都存在本机，私钥等同实体钥匙，请妥善保管。")
+
+                    if store.smPublicKey.isEmpty || store.smPrivateKey.isEmpty {
+                        Text("尚未生成 SM2 密钥。点击下方按钮后，本机生成公私钥，并将公钥登记到官方服务器。")
+                            .font(.system(size: 12))
+                            .foregroundStyle(Theme.textSecondary)
+                    } else {
+                        Text("本机 SM2 密钥已就绪，私钥保存在 iOS 钥匙串中。公钥：\\(store.smPublicKey.prefix(14))…")
+                            .font(.system(size: 12))
+                            .foregroundStyle(Theme.textSecondary)
+                    }
+
+                    FilledButton(
+                        title: fetching ? "处理中…" : (store.smPrivateKey.isEmpty ? "生成并登记 SM2 密钥" : "登记当前 SM2 公钥"),
+                        symbol: fetching ? nil : "key.fill",
+                        tint: Theme.brand,
+                        enabled: !fetching && canPrepareSM2Key
+                    ) {
+                        Task { await prepareAndRegisterSM2Key() }
+                    }
+
+                    Text("SM2 私钥只保存在本机钥匙串，不会上传服务器。服务器只接收公钥，并用它加密返回门禁 Key。请勿卸载 App 或清除本机钥匙串数据，否则可能无法解密此前下发的密文。")
                         .font(.system(size: 12))
                         .foregroundStyle(Theme.textSecondary)
                 }
@@ -244,10 +260,8 @@ struct ConfigView: View {
             }
         }
         .onAppear {
-            // 首次进入时把本机记住的 OpenID / SM2 公/私钥回填到输入框
+            // OpenID is remembered locally; SM2 private key is loaded from Keychain by AppStore.
             if openIdInput.isEmpty { openIdInput = store.openId }
-            if smPublicKeyInput.isEmpty { smPublicKeyInput = store.smPublicKey }
-            if smPrivateKeyInput.isEmpty { smPrivateKeyInput = store.smPrivateKey }
         }
     }
 
@@ -259,12 +273,66 @@ struct ConfigView: View {
         }
     }
 
+    private var canPrepareSM2Key: Bool {
+        phone.trimmingCharacters(in: .whitespaces).count >= 11
+            && openIdInput.trimmingCharacters(in: .whitespaces).count >= 8
+    }
+
     private var canFetch: Bool {
         switch store.fetchMethod {
-        // 加密版不传 xx 字段服务器就不加密下发,等效 openid 方式,用不上,按钮置灰
-        case .openid_sm2: return false
-        case .idcard:     return phone.count >= 11 && idCard.count >= 15
-        case .openid:     return phone.count >= 11 && openIdInput.trimmingCharacters(in: .whitespaces).count >= 8
+        case .openid_sm2:
+            return canPrepareSM2Key
+                && store.smPublicKey.count == 130
+                && store.smPrivateKey.count == 64
+        case .idcard:
+            return phone.count >= 11 && idCard.count >= 15
+        case .openid:
+            return phone.count >= 11 && openIdInput.trimmingCharacters(in: .whitespaces).count >= 8
+        }
+    }
+
+    /// Generate a local keypair only when one is not already available, save the
+    /// private key to Keychain first, then register only the public key remotely.
+    private func prepareAndRegisterSM2Key() async {
+        guard canPrepareSM2Key else {
+            toast = Toast(text: "请填写绑定手机号和本人微信 OpenID", isError: true)
+            return
+        }
+
+        fetching = true
+        defer { fetching = false }
+
+        do {
+            let normalizedOpenId = openIdInput.trimmingCharacters(in: .whitespaces)
+            var publicKey = store.smPublicKey
+            var privateKey = store.smPrivateKey
+
+            let pairMatches: Bool
+            if publicKey.count == 130, privateKey.count == 64,
+               publicKey.hasPrefix("04"), privateKey.allSatisfy(\\.isHexDigit) {
+                pairMatches = SM2.getPublicKeyFromPrivateKey(privateKey).uppercased()
+                    == publicKey.uppercased()
+            } else {
+                pairMatches = false
+            }
+
+            if !pairMatches {
+                let pair = SM2.generateKeyPairHex()
+                try store.storeSM2KeyPair(publicKey: pair.publicKey, privateKey: pair.privateKey)
+                publicKey = pair.publicKey
+                privateKey = pair.privateKey
+            }
+
+            try await Activation.registerPublicKey(
+                openId: normalizedOpenId,
+                smPublicKey: publicKey
+            )
+            store.openId = normalizedOpenId
+            toast = Toast(text: "SM2 密钥已生成并登记。私钥仅保存在本机钥匙串。", isError: false)
+            Haptics.notify(.success)
+        } catch {
+            toast = Toast(text: error.localizedDescription, isError: true)
+            Haptics.notify(.error)
         }
     }
 
@@ -293,16 +361,17 @@ struct ConfigView: View {
 
             case .openid_sm2:
                 let normalizedOpenId = openIdInput.trimmingCharacters(in: .whitespaces)
-                let pub  = smPublicKeyInput.trimmingCharacters(in: .whitespaces)
-                let priv = smPrivateKeyInput.trimmingCharacters(in: .whitespaces)
+                guard !store.smPublicKey.isEmpty, !store.smPrivateKey.isEmpty else {
+                    throw Activation.Failure.noUsableGuards
+                }
 
                 entrances = try await Activation.fetchDecryptedGuards(
-                    phone: phone, openId: normalizedOpenId,
-                    smPublicKey: pub, smPrivateKey: priv
+                    phone: phone,
+                    openId: normalizedOpenId,
+                    smPublicKey: store.smPublicKey,
+                    smPrivateKey: store.smPrivateKey
                 )
                 store.openId = normalizedOpenId
-                store.smPublicKey = pub
-                store.smPrivateKey = priv
             }
 
             let incoming = entrances.map(\.asDoorConfig)
