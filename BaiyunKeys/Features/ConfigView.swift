@@ -18,9 +18,8 @@ struct ConfigView: View {
     @State private var phone = ""
     @State private var idCard = ""
     @State private var openIdInput = ""
-    @State private var smPublicKeyInput = ""
-    @State private var smPrivateKeyInput = ""
     @State private var fetching = false
+    @State private var fetchDiagnosticText = ""
     @State private var toast: Toast?
     @State private var confirmingClearAll = false
     @State private var showImportSheet = false
@@ -214,9 +213,27 @@ struct ConfigView: View {
 
                 case .openid_sm2:
                     FlatField(title: "微信 OpenID", placeholder: "请输入本人的微信 OpenID", text: $openIdInput)
-                    FlatField(title: "SM2 公钥", placeholder: "04 开头，130 字符 hex", text: $smPublicKeyInput, monospaced: true)
-                    FlatField(title: "SM2 私钥", placeholder: "64 字符 hex", text: $smPrivateKeyInput, monospaced: true)
-                    Text("把本地生成的 SM2 公钥告诉服务器，之后服务器返回的每把门禁 key 都用这个公钥加密，本机用对应 SM2 私钥解回明文。公/私钥都存在本机，私钥等同实体钥匙，请妥善保管。")
+
+                    if store.smPublicKey.isEmpty || store.smPrivateKey.isEmpty {
+                        Text("尚未生成 SM2 密钥。点击下方按钮后，本机生成公私钥，并将公钥登记到官方服务器。")
+                            .font(.system(size: 12))
+                            .foregroundStyle(Theme.textSecondary)
+                    } else {
+                        Text("本机 SM2 密钥已就绪，私钥保存在 iOS 钥匙串中。公钥：\(store.smPublicKey.prefix(14))…")
+                            .font(.system(size: 12))
+                            .foregroundStyle(Theme.textSecondary)
+                    }
+
+                    FilledButton(
+                        title: fetching ? "处理中…" : (store.smPrivateKey.isEmpty ? "生成并登记 SM2 密钥" : "登记当前 SM2 公钥"),
+                        symbol: fetching ? nil : "key.fill",
+                        tint: Theme.brand,
+                        enabled: !fetching && canPrepareSM2Key
+                    ) {
+                        Task { await prepareAndRegisterSM2Key() }
+                    }
+
+                    Text("SM2 私钥只保存在本机钥匙串，不会上传服务器。服务器只接收公钥，并用它加密返回门禁 Key。请勿卸载 App 或清除本机钥匙串数据，否则可能无法解密此前下发的密文。")
                         .font(.system(size: 12))
                         .foregroundStyle(Theme.textSecondary)
                 }
@@ -230,12 +247,21 @@ struct ConfigView: View {
             ) {
                 Task { await fetchConfigs() }
             }
+
+            if !fetchDiagnosticText.isEmpty {
+                Text(fetchDiagnosticText)
+                    .font(.system(size: 12))
+                    .foregroundStyle(Theme.textSecondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(12)
+                    .background(Theme.surfaceAlt,
+                                in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .textSelection(.enabled)
+            }
         }
         .onAppear {
-            // 首次进入时把本机记住的 OpenID / SM2 公/私钥回填到输入框
+            // OpenID is remembered locally; SM2 private key is loaded from Keychain by AppStore.
             if openIdInput.isEmpty { openIdInput = store.openId }
-            if smPublicKeyInput.isEmpty { smPublicKeyInput = store.smPublicKey }
-            if smPrivateKeyInput.isEmpty { smPrivateKeyInput = store.smPrivateKey }
         }
     }
 
@@ -247,58 +273,168 @@ struct ConfigView: View {
         }
     }
 
+    private var canPrepareSM2Key: Bool {
+        phone.trimmingCharacters(in: .whitespaces).count >= 11
+            && openIdInput.trimmingCharacters(in: .whitespaces).count >= 8
+    }
+
     private var canFetch: Bool {
         switch store.fetchMethod {
-        // 加密版不传 xx 字段服务器就不加密下发,等效 openid 方式,用不上,按钮置灰
-        case .openid_sm2: return false
-        case .idcard:     return phone.count >= 11 && idCard.count >= 15
-        case .openid:     return phone.count >= 11 && openIdInput.trimmingCharacters(in: .whitespaces).count >= 8
+        case .openid_sm2:
+            return canPrepareSM2Key
+                && store.smPublicKey.count == 130
+                && store.smPrivateKey.count == 64
+        case .idcard:
+            return phone.count >= 11 && idCard.count >= 15
+        case .openid:
+            return phone.count >= 11 && openIdInput.trimmingCharacters(in: .whitespaces).count >= 8
+        }
+    }
+
+    /// Generate a local keypair only when one is not already available, save the
+    /// private key to Keychain first, then register only the public key remotely.
+    private func prepareAndRegisterSM2Key() async {
+        guard canPrepareSM2Key else {
+            toast = Toast(text: "请填写绑定手机号和本人微信 OpenID", isError: true)
+            return
+        }
+
+        fetching = true
+        defer { fetching = false }
+
+        do {
+            let normalizedOpenId = openIdInput.trimmingCharacters(in: .whitespaces)
+            let existingPublicKey = store.smPublicKey
+            let existingPrivateKey = store.smPrivateKey
+
+            // SM2 scalar multiplication is CPU-intensive. Run both key generation and
+            // existing-pair verification away from the main actor to avoid UI stalls/watchdog kills.
+            let pair = await Task.detached(priority: .userInitiated) { () -> SM2.KeyPairHex in
+                let hasValidFormat = existingPublicKey.count == 130
+                    && existingPublicKey.hasPrefix("04")
+                    && existingPrivateKey.count == 64
+                    && existingPrivateKey.allSatisfy({ $0.isHexDigit })
+
+                if hasValidFormat {
+                    let derived = SM2.getPublicKeyFromPrivateKey(existingPrivateKey).uppercased()
+                    if derived == existingPublicKey.uppercased() {
+                        return SM2.KeyPairHex(
+                            privateKey: existingPrivateKey,
+                            publicKey: existingPublicKey
+                        )
+                    }
+                }
+
+                return SM2.generateKeyPairHex()
+            }.value
+
+            // Persist locally before registration so a network failure never loses the private key.
+            try store.storeSM2KeyPair(publicKey: pair.publicKey, privateKey: pair.privateKey)
+
+            _ = try await Activation.registerPublicKey(
+                openId: normalizedOpenId,
+                smPublicKey: pair.publicKey
+            )
+            store.openId = normalizedOpenId
+            toast = Toast(text: "SM2 密钥已生成并登记。私钥仅保存在本机钥匙串。", isError: false)
+            Haptics.notify(.success)
+        } catch {
+            toast = Toast(text: error.localizedDescription, isError: true)
+            Haptics.notify(.error)
         }
     }
 
     private func fetchConfigs() async {
         fetching = true
+        fetchDiagnosticText = ""
         defer { fetching = false }
         do {
             let entrances: [BaiyunAPI.Entrance]
+            var apiDiagnostics: BaiyunAPI.GuardFetchDiagnostics?
+
             switch store.fetchMethod {
             case .idcard:
                 let auth = try await BaiyunAPI.login(phone: phone, idCard: idCard)
-                entrances = try await BaiyunAPI.entranceGuards(auth: auth)
+                let result = try await BaiyunAPI.entranceGuards(auth: auth)
+                entrances = result.entrances
+                apiDiagnostics = result.diagnostics
                 await BaiyunAPI.logout(auth: auth)
 
             case .openid:
                 let normalized = openIdInput.trimmingCharacters(in: .whitespaces)
-                entrances = try await BaiyunAPI.entranceGuards(byPhone: phone, openId: normalized)
+                let result = try await BaiyunAPI.entranceGuards(byPhone: phone, openId: normalized)
+                // The normal OpenID route may also return 224-HEX SM2 ciphertext.
+                // Decrypt locally with the existing matching keypair; do not regenerate
+                // or re-register keys from this path.
+                if result.entrances.contains(where: { !Hex.isValidKey($0.key) }) {
+                    entrances = try await Activation.decryptOpenIDResultsIfNeeded(
+                        result.entrances,
+                        smPublicKey: store.smPublicKey,
+                        smPrivateKey: store.smPrivateKey
+                    )
+                } else {
+                    entrances = result.entrances
+                }
+                apiDiagnostics = result.diagnostics
                 store.openId = normalized   // 成功一次后本机记住，下次免重填
 
             case .openid_sm2:
                 let normalizedOpenId = openIdInput.trimmingCharacters(in: .whitespaces)
-                let pub  = smPublicKeyInput.trimmingCharacters(in: .whitespaces)
-                let priv = smPrivateKeyInput.trimmingCharacters(in: .whitespaces)
-                
-                // 注意：原代码这里调用了 Activation.fetchDecryptedGuards，你需要确保项目里包含了这个文件。
-                // 如果编译报错找不到 Activation，请检查是否漏拷了该文件。
+                guard !store.smPublicKey.isEmpty, !store.smPrivateKey.isEmpty else {
+                    throw Activation.Failure.noUsableGuards
+                }
+
                 entrances = try await Activation.fetchDecryptedGuards(
-                    phone: phone, openId: normalizedOpenId,
-                    smPublicKey: pub, smPrivateKey: priv
+                    phone: phone,
+                    openId: normalizedOpenId,
+                    smPublicKey: store.smPublicKey,
+                    smPrivateKey: store.smPrivateKey
                 )
                 store.openId = normalizedOpenId
-                store.smPublicKey = pub
-                store.smPrivateKey = priv
             }
 
-            guard !entrances.isEmpty else {
-                toast = Toast(text: "接口未返回门禁数据，请核对信息", isError: true)
-                return
+            let incoming = entrances.map(\.asDoorConfig)
+            let validIncoming = incoming.filter {
+                Hex.isValidMac($0.mac) && Hex.isValidKey($0.key)
             }
-            let added = store.merge(entrances.map(\.asDoorConfig))
-            let missingName = entrances.filter { $0.bluetoothName.isEmpty }.count
-            var message = "成功导入 \(entrances.count) 条，新增 \(added) 条"
-            if missingName > 0 { message += "；有 \(missingName) 条缺蓝牙名称，需手动补全" }
-            toast = Toast(text: message, isError: missingName > 0)
-            Haptics.notify(missingName > 0 ? .warning : .success)
+            let invalidIncomingCount = incoming.count - validIncoming.count
+            let added = store.merge(incoming)
+            let duplicateOrExistingCount = max(0, validIncoming.count - added)
+            let missingBluetoothNameCount = entrances.filter { $0.bluetoothName.isEmpty }.count
+
+            var lines: [String] = []
+            if let diagnostics = apiDiagnostics {
+                lines.append("服务器列表返回 \(diagnostics.responseCount) 条，识别出 MAC 和 Key 均非空的 \(diagnostics.identifiedCount) 条。")
+                if !diagnostics.responseFieldNames.isEmpty {
+                    lines.append("响应字段名（不含字段值）：\(diagnostics.responseFieldNames.joined(separator: ", "))")
+                }
+                lines.append("MAC：缺失 \(diagnostics.missingMacCount) 条，格式异常 \(diagnostics.invalidMacCount) 条；Key：缺失 \(diagnostics.missingKeyCount) 条，格式异常 \(diagnostics.invalidKeyCount) 条。")
+                lines.append(contentsOf: diagnostics.keyShapeSummary.map { "Key 结构（不含内容）：\($0)" })
+                lines.append("缺少蓝牙名称 \(diagnostics.missingBluetoothNameCount) 条。")
+            } else {
+                lines.append("当前加密获取通道未接入字段级诊断。")
+            }
+            lines.append("本地校验：可入库 \(validIncoming.count) 条，无效跳过 \(invalidIncomingCount) 条，重复/已存在 \(duplicateOrExistingCount) 条，实际新增 \(added) 条。")
+            fetchDiagnosticText = lines.joined(separator: "\n")
+
+            var message: String
+            if apiDiagnostics?.responseCount == 0 {
+                message = "接口请求有响应，但门禁列表数据为 0 条"
+            } else if entrances.isEmpty {
+                message = "服务器返回 \(apiDiagnostics?.responseCount ?? 0) 条，但未识别到有效 MAC/Key 字段"
+            } else if invalidIncomingCount > 0 && added == 0 {
+                message = "服务器返回 \(entrances.count) 条，但本地校验未通过，新增 0 条"
+            } else {
+                message = "识别 \(entrances.count) 条，新增 \(added) 条"
+            }
+
+            if missingBluetoothNameCount > 0 {
+                message += "；有 \(missingBluetoothNameCount) 条缺蓝牙名称，需手动补全"
+            }
+            toast = Toast(text: message, isError: added == 0 || invalidIncomingCount > 0)
+            Haptics.notify(added == 0 || invalidIncomingCount > 0 ? .warning : .success)
         } catch {
+            fetchDiagnosticText = "请求失败：\(error.localizedDescription)"
             toast = Toast(text: error.localizedDescription, isError: true)
             Haptics.notify(.error)
         }

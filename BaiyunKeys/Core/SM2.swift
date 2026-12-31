@@ -251,26 +251,47 @@ enum SM2Curve {
     static let gy = BigUInt(hex: "BC3736A2F4F6779C59BDCEE36B692153D0A9877CC62A474002DF32E52139F0A0")
     static let G = ECPoint(x: gx, y: gy)
 
-    static func mod(_ a: BigUInt) -> BigUInt { a % p }
+    static func mod(_ value: BigUInt) -> BigUInt { value % p }
+
+    /// Subtract in the finite field instead of using unsigned BigUInt subtraction.
+    /// Curve coordinates are modulo p; raw subtraction can underflow and terminate the app.
+    static func modSubtract(_ lhs: BigUInt, _ rhs: BigUInt, modulus: BigUInt) -> BigUInt {
+        let left = lhs % modulus
+        let right = rhs % modulus
+        if left >= right {
+            return left - right
+        }
+        return modulus - (right - left)
+    }
 
     static func add(_ P: ECPoint, _ Q: ECPoint) -> ECPoint {
         if P.isInfinity { return Q }
         if Q.isInfinity { return P }
+
         if P.x == Q.x && P.y == Q.y {
-            // 倍点
+            // A point with y = 0 doubles to the point at infinity.
+            guard !P.y.isZero else { return .infinity }
+
+            // Point doubling: all subtraction must be performed modulo p.
             let num = (mod(BigUInt(3) * P.x * P.x) + a) % p
             let den = BigUInt.modInverse(mod(BigUInt(2) * P.y), p)
-            let λ = (num * den) % p
-            let x3 = mod(λ * λ - BigUInt(2) * P.x)
-            let y3 = mod(λ * (P.x - x3) - P.y)
+            let lambda = (num * den) % p
+            let x3 = modSubtract(lambda * lambda, BigUInt(2) * P.x, modulus: p)
+            let xMinusX3 = modSubtract(P.x, x3, modulus: p)
+            let y3 = modSubtract(lambda * xMinusX3, P.y, modulus: p)
             return ECPoint(x: x3, y: y3)
         }
+
         if P.x == Q.x { return .infinity }
-        let num = mod(Q.y - P.y)
-        let den = BigUInt.modInverse(mod(Q.x - P.x), p)
-        let λ = (num * den) % p
-        let x3 = mod(λ * λ - P.x - Q.x)
-        let y3 = mod(λ * (P.x - x3) - P.y)
+
+        // General point addition.
+        let numerator = modSubtract(Q.y, P.y, modulus: p)
+        let denominator = modSubtract(Q.x, P.x, modulus: p)
+        let inverse = BigUInt.modInverse(denominator, p)
+        let lambda = (numerator * inverse) % p
+        let x3 = modSubtract(lambda * lambda, P.x + Q.x, modulus: p)
+        let xMinusX3 = modSubtract(P.x, x3, modulus: p)
+        let y3 = modSubtract(lambda * xMinusX3, P.y, modulus: p)
         return ECPoint(x: x3, y: y3)
     }
 
@@ -298,7 +319,7 @@ enum SM2Curve {
 struct SM2 {
 
     // MARK: 密钥对
-    struct KeyPairHex {
+    struct KeyPairHex: Sendable {
         let privateKey: String  // 64 位 hex，无 04 前缀
         let publicKey: String   // 130 位 hex，以 04 开头
     }
@@ -425,6 +446,21 @@ struct SM2 {
         if output == "array" { return msg }
         return String(bytes: msg, encoding: .utf8) ?? ""
     }
+
+    /// 固定 SM2 标准向量自检：同时校验曲线标量乘法、C1C3C2 解析、SM3 与 KDF。
+    /// 测试密钥和密文均为公开测试向量，不包含用户或门禁密钥。
+    static let interoperabilitySelfTestPassed: Bool = {
+        let privateKey = "3945208F7B2144B13F36E38AC6D39F95889393692860B51A42FB81EF4DF7C5B8"
+        let expectedPublicKey = "0409F9DF311E5421A150DD7D161E4BC5C672179FAD1833FC076BB08FF356F35020CCEA490CE26775A52DC6EA718CC1AA600AED05FBF35E084A6632F6072DA9AD13"
+        guard getPublicKeyFromPrivateKey(privateKey).uppercased() == expectedPublicKey else {
+            return false
+        }
+
+        // C1C3C2 vector (uncompressed-point 04 prefix removed for doDecrypt input).
+        let cipher = "04EBFC718E8D1798620432268E77FEB6415E2EDE0E073C0F4F640ECD2E149A73E858F9D81E5430A57B36DAAB8F950A3C64E6EE6A63094D99283AFF767E124DF059983C18F809E262923C53AEC295D30383B54E39D609D160AFCB1908D0BD876621886CA989CA9C7D58087307CA93092D651EFA"
+        let recovered = doDecrypt(cipher, privateKey: privateKey, cipherMode: 0, output: "array") as? [UInt8] ?? []
+        return recovered == Array("encryption standard".utf8)
+    }()
 
     // MARK: 签名
     static func doSignature(_ msg: [UInt8], privateKey: String,

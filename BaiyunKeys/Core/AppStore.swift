@@ -16,7 +16,8 @@ final class AppStore: ObservableObject {
         static let fetchMethod = "fetchMethod"
         static let openId = "openId"
         static let smPublicKey = "smPublicKey"
-        static let smPrivateKey = "smPrivateKey"
+        // Legacy UserDefaults key. Migrated to Keychain on launch.
+        static let legacySMPrivateKey = "smPrivateKey"
         static let theme = "theme"
         static let history = "unlockHistory"
         static let saveHistory = "saveHistory"
@@ -31,6 +32,18 @@ final class AppStore: ObservableObject {
         static let showLogsExpanded = "showLogsExpanded"
         static let showHistoryExpanded = "showHistoryExpanded"
         static let pendingUnlockDoor = "pendingUnlockDoor"
+    }
+
+    enum SM2KeyPairStoreError: LocalizedError {
+        case invalidFormat
+        case keyPairMismatch
+
+        var errorDescription: String? {
+            switch self {
+            case .invalidFormat: return "SM2 密钥格式无效，无法保存"
+            case .keyPairMismatch: return "SM2 公钥与私钥不匹配，无法保存"
+            }
+        }
     }
 
     static let historyLimit = 50
@@ -179,13 +192,27 @@ final class AppStore: ObservableObject {
         }
     }
 
-    /// 加密版通道用的本地 SM2 私钥（hex，64 字符）；本地记住，等同实体钥匙。
-    @Published var smPrivateKey: String {
-        didSet {
-            let trimmed = smPrivateKey.trimmingCharacters(in: .whitespaces)
-            if trimmed != smPrivateKey { smPrivateKey = trimmed; return }
-            defaults.set(smPrivateKey, forKey: Keys.smPrivateKey)
+    /// SM2 私钥只从 Keychain 读取；禁止写入 UserDefaults。
+    @Published private(set) var smPrivateKey: String
+
+    /// 保存已在后台完成配对校验的 SM2 密钥；私钥只写入 Keychain。
+    func storeSM2KeyPair(publicKey: String, privateKey: String) throws {
+        let normalizedPublic = publicKey.trimmingCharacters(in: .whitespaces).uppercased()
+        let normalizedPrivate = privateKey.trimmingCharacters(in: .whitespaces).lowercased()
+
+        guard normalizedPublic.count == 130,
+              normalizedPublic.hasPrefix("04"),
+              normalizedPrivate.count == 64,
+              normalizedPrivate.allSatisfy({ $0.isHexDigit }) else {
+            throw SM2KeyPairStoreError.invalidFormat
         }
+
+        // The caller validates an existing pair or generates a fresh pair off the main thread.
+        // Do not repeat the expensive elliptic-curve multiplication while updating SwiftUI state.
+        try Keychain.saveSM2PrivateKey(normalizedPrivate)
+        self.smPublicKey = normalizedPublic
+        self.smPrivateKey = normalizedPrivate
+        defaults.removeObject(forKey: Keys.legacySMPrivateKey)
     }
 
     /// 是否把新的开锁结果写进「开锁记录」。
@@ -306,7 +333,26 @@ final class AppStore: ObservableObject {
         self.fetchMethod = FetchMethod(rawValue: d.string(forKey: Keys.fetchMethod) ?? "") ?? .openid
         self.openId = d.string(forKey: Keys.openId) ?? ""
         self.smPublicKey = d.string(forKey: Keys.smPublicKey) ?? ""
-        self.smPrivateKey = d.string(forKey: Keys.smPrivateKey) ?? ""
+
+        // One-time migration: move any legacy plaintext private key from UserDefaults
+        // to the device-only Keychain. Keep the legacy value only if migration fails.
+        let keychainPrivateKey = try? Keychain.loadSM2PrivateKey()
+        if let keychainPrivateKey {
+            self.smPrivateKey = keychainPrivateKey
+            d.removeObject(forKey: Keys.legacySMPrivateKey)
+        } else {
+            let legacyPrivateKey = d.string(forKey: Keys.legacySMPrivateKey) ?? ""
+            if !legacyPrivateKey.isEmpty {
+                do {
+                    try Keychain.saveSM2PrivateKey(legacyPrivateKey)
+                    d.removeObject(forKey: Keys.legacySMPrivateKey)
+                } catch {
+                    // Keep the legacy value for this launch; the next launch retries migration.
+                }
+            }
+            self.smPrivateKey = legacyPrivateKey
+        }
+
         self.saveHistory = d.object(forKey: Keys.saveHistory) as? Bool ?? true
         self.haptics = d.object(forKey: Keys.haptics) as? Bool ?? true
         self.elderMode = d.object(forKey: Keys.elderMode) as? Bool ?? false
