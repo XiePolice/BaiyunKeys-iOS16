@@ -58,7 +58,7 @@ enum Activation {
         _ entrances: [BaiyunAPI.Entrance],
         smPublicKey: String,
         smPrivateKey: String
-    ) throws -> [BaiyunAPI.Entrance] {
+    ) async throws -> [BaiyunAPI.Entrance] {
         guard entrances.contains(where: { !isPlainKey($0.key) }) else { return entrances }
 
         let pub = smPublicKey.trimmingCharacters(in: .whitespaces).uppercased()
@@ -69,9 +69,11 @@ enum Activation {
               priv.count == 64, priv.allSatisfy({ $0.isHexDigit }) else {
             throw Failure.openidCiphertextNeedsLocalKey
         }
-        guard SM2.interoperabilitySelfTestPassed,
-              SM2.getPublicKeyFromPrivateKey(priv).uppercased() == pub,
-              let decrypt = Sm2DecryptHook.decrypt else {
+        let pairIsValid = await Task.detached(priority: .userInitiated) {
+            SM2.interoperabilitySelfTestPassed
+                && SM2.getPublicKeyFromPrivateKey(priv).uppercased() == pub
+        }.value
+        guard pairIsValid, let decrypt = Sm2DecryptHook.decrypt else {
             throw Failure.openidCiphertextNeedsLocalKey
         }
 
