@@ -305,7 +305,7 @@ struct ConfigView: View {
         do {
             let normalizedOpenId = openIdInput.trimmingCharacters(in: .whitespaces)
             var publicKey = store.smPublicKey
-            var privateKey = store.smPrivateKey
+            let privateKey = store.smPrivateKey
 
             let pairMatches: Bool
             if publicKey.count == 130, privateKey.count == 64,
@@ -320,10 +320,9 @@ struct ConfigView: View {
                 let pair = SM2.generateKeyPairHex()
                 try store.storeSM2KeyPair(publicKey: pair.publicKey, privateKey: pair.privateKey)
                 publicKey = pair.publicKey
-                privateKey = pair.privateKey
             }
 
-            try await Activation.registerPublicKey(
+            _ = try await Activation.registerPublicKey(
                 openId: normalizedOpenId,
                 smPublicKey: publicKey
             )
