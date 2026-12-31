@@ -21,6 +21,7 @@ struct ConfigView: View {
     @State private var smPublicKeyInput = ""
     @State private var smPrivateKeyInput = ""
     @State private var fetching = false
+    @State private var fetchDiagnosticText = ""
     @State private var toast: Toast?
     @State private var confirmingClearAll = false
     @State private var showImportSheet = false
@@ -230,6 +231,17 @@ struct ConfigView: View {
             ) {
                 Task { await fetchConfigs() }
             }
+
+            if !fetchDiagnosticText.isEmpty {
+                Text(fetchDiagnosticText)
+                    .font(.system(size: 12))
+                    .foregroundStyle(Theme.textSecondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(12)
+                    .background(Theme.surfaceAlt,
+                                in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .textSelection(.enabled)
+            }
         }
         .onAppear {
             // 首次进入时把本机记住的 OpenID / SM2 公/私钥回填到输入框
@@ -258,27 +270,32 @@ struct ConfigView: View {
 
     private func fetchConfigs() async {
         fetching = true
+        fetchDiagnosticText = ""
         defer { fetching = false }
         do {
             let entrances: [BaiyunAPI.Entrance]
+            var apiDiagnostics: BaiyunAPI.GuardFetchDiagnostics?
+
             switch store.fetchMethod {
             case .idcard:
                 let auth = try await BaiyunAPI.login(phone: phone, idCard: idCard)
-                entrances = try await BaiyunAPI.entranceGuards(auth: auth)
+                let result = try await BaiyunAPI.entranceGuards(auth: auth)
+                entrances = result.entrances
+                apiDiagnostics = result.diagnostics
                 await BaiyunAPI.logout(auth: auth)
 
             case .openid:
                 let normalized = openIdInput.trimmingCharacters(in: .whitespaces)
-                entrances = try await BaiyunAPI.entranceGuards(byPhone: phone, openId: normalized)
+                let result = try await BaiyunAPI.entranceGuards(byPhone: phone, openId: normalized)
+                entrances = result.entrances
+                apiDiagnostics = result.diagnostics
                 store.openId = normalized   // 成功一次后本机记住，下次免重填
 
             case .openid_sm2:
                 let normalizedOpenId = openIdInput.trimmingCharacters(in: .whitespaces)
                 let pub  = smPublicKeyInput.trimmingCharacters(in: .whitespaces)
                 let priv = smPrivateKeyInput.trimmingCharacters(in: .whitespaces)
-                
-                // 注意：原代码这里调用了 Activation.fetchDecryptedGuards，你需要确保项目里包含了这个文件。
-                // 如果编译报错找不到 Activation，请检查是否漏拷了该文件。
+
                 entrances = try await Activation.fetchDecryptedGuards(
                     phone: phone, openId: normalizedOpenId,
                     smPublicKey: pub, smPrivateKey: priv
@@ -288,17 +305,44 @@ struct ConfigView: View {
                 store.smPrivateKey = priv
             }
 
-            guard !entrances.isEmpty else {
-                toast = Toast(text: "接口未返回门禁数据，请核对信息", isError: true)
-                return
+            let incoming = entrances.map(\\.asDoorConfig)
+            let validIncoming = incoming.filter {
+                Hex.isValidMac($0.mac) && Hex.isValidKey($0.key)
             }
-            let added = store.merge(entrances.map(\.asDoorConfig))
-            let missingName = entrances.filter { $0.bluetoothName.isEmpty }.count
-            var message = "成功导入 \(entrances.count) 条，新增 \(added) 条"
-            if missingName > 0 { message += "；有 \(missingName) 条缺蓝牙名称，需手动补全" }
-            toast = Toast(text: message, isError: missingName > 0)
-            Haptics.notify(missingName > 0 ? .warning : .success)
+            let invalidIncomingCount = incoming.count - validIncoming.count
+            let added = store.merge(incoming)
+            let duplicateOrExistingCount = max(0, validIncoming.count - added)
+            let missingBluetoothNameCount = entrances.filter { $0.bluetoothName.isEmpty }.count
+
+            var lines: [String] = []
+            if let diagnostics = apiDiagnostics {
+                lines.append("服务器列表返回 \(diagnostics.responseCount) 条，识别出 MAC 和 Key 均非空的 \(diagnostics.identifiedCount) 条。")
+                lines.append("MAC：缺失 \(diagnostics.missingMacCount) 条，格式异常 \(diagnostics.invalidMacCount) 条；Key：缺失 \(diagnostics.missingKeyCount) 条，格式异常 \(diagnostics.invalidKeyCount) 条。")
+                lines.append("缺少蓝牙名称 \(diagnostics.missingBluetoothNameCount) 条。")
+            } else {
+                lines.append("当前加密获取通道未接入字段级诊断。")
+            }
+            lines.append("本地校验：可入库 \(validIncoming.count) 条，无效跳过 \(invalidIncomingCount) 条，重复/已存在 \(duplicateOrExistingCount) 条，实际新增 \(added) 条。")
+            fetchDiagnosticText = lines.joined(separator: "\n")
+
+            var message: String
+            if apiDiagnostics?.responseCount == 0 {
+                message = "接口请求有响应，但门禁列表数据为 0 条"
+            } else if entrances.isEmpty {
+                message = "服务器返回 \(apiDiagnostics?.responseCount ?? 0) 条，但未识别到有效 MAC/Key 字段"
+            } else if invalidIncomingCount > 0 && added == 0 {
+                message = "服务器返回 \(entrances.count) 条，但本地校验未通过，新增 0 条"
+            } else {
+                message = "识别 \(entrances.count) 条，新增 \(added) 条"
+            }
+
+            if missingBluetoothNameCount > 0 {
+                message += "；有 \(missingBluetoothNameCount) 条缺蓝牙名称，需手动补全"
+            }
+            toast = Toast(text: message, isError: added == 0 || invalidIncomingCount > 0)
+            Haptics.notify(added == 0 || invalidIncomingCount > 0 ? .warning : .success)
         } catch {
+            fetchDiagnosticText = "请求失败：\(error.localizedDescription)"
             toast = Toast(text: error.localizedDescription, isError: true)
             Haptics.notify(.error)
         }
