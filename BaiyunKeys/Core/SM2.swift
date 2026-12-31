@@ -269,6 +269,9 @@ enum SM2Curve {
         if Q.isInfinity { return P }
 
         if P.x == Q.x && P.y == Q.y {
+            // A point with y = 0 doubles to the point at infinity.
+            guard !P.y.isZero else { return .infinity }
+
             // Point doubling: all subtraction must be performed modulo p.
             let num = (mod(BigUInt(3) * P.x * P.x) + a) % p
             let den = BigUInt.modInverse(mod(BigUInt(2) * P.y), p)
