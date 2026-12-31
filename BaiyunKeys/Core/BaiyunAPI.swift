@@ -35,6 +35,7 @@ enum BaiyunAPI {
         let missingKeyCount: Int
         let invalidKeyCount: Int
         let missingBluetoothNameCount: Int
+        let keyShapeSummary: [String]
     }
 
     struct GuardFetchResult {
@@ -357,6 +358,7 @@ enum BaiyunAPI {
         var missingKeyCount = 0
         var invalidKeyCount = 0
         var missingBluetoothNameCount = 0
+        var keyShapeCounts: [String: Int] = [:]
 
         for item in list {
             let bluetoothName = string(item["bluetoothName"]).uppercased()
@@ -368,9 +370,15 @@ enum BaiyunAPI {
                 mac = derived
             }
 
-            let key = Hex.sanitizeKey(
-                string(item["productKey"]).nonEmpty ?? string(item["key"]).nonEmpty ?? ""
-            )
+            let productKeyValue = string(item["productKey"]).nonEmpty
+            let fallbackKeyValue = string(item["key"]).nonEmpty
+            let rawKey = productKeyValue ?? fallbackKeyValue ?? ""
+            let keySource = productKeyValue != nil ? "productKey" : (fallbackKeyValue != nil ? "key" : "无Key字段")
+            let hexCharacterCount = rawKey.filter { $0.isHexDigit }.count
+            let nonHexCharacterCount = rawKey.count - hexCharacterCount
+            let keyShape = "\(keySource)：原始长度 \(rawKey.count)，HEX 字符 \(hexCharacterCount)，非 HEX 字符 \(nonHexCharacterCount)"
+            keyShapeCounts[keyShape, default: 0] += 1
+            let key = Hex.sanitizeKey(rawKey)
 
             if mac.isEmpty {
                 missingMacCount += 1
@@ -407,7 +415,10 @@ enum BaiyunAPI {
             invalidMacCount: invalidMacCount,
             missingKeyCount: missingKeyCount,
             invalidKeyCount: invalidKeyCount,
-            missingBluetoothNameCount: missingBluetoothNameCount
+            missingBluetoothNameCount: missingBluetoothNameCount,
+            keyShapeSummary: keyShapeCounts.keys.sorted().map { key in
+                "\(key)（\(keyShapeCounts[key] ?? 0) 条）"
+            }
         )
         return GuardFetchResult(entrances: entrances, diagnostics: diagnostics)
     }
