@@ -316,7 +316,7 @@ enum SM2Curve {
 struct SM2 {
 
     // MARK: 密钥对
-    struct KeyPairHex {
+    struct KeyPairHex: Sendable {
         let privateKey: String  // 64 位 hex，无 04 前缀
         let publicKey: String   // 130 位 hex，以 04 开头
     }
