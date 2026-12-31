@@ -18,7 +18,7 @@ enum Activation {
             case .invalidPublicKey:    return "SM2 公钥格式不对（应为 130 字符 hex,04 开头）"
             case .invalidPrivateKey:   return "SM2 私钥格式不对（应为 64 字符 hex）"
             case .keyPairMismatch:     return "SM2 公钥与私钥不匹配，请重新生成密钥对"
-            case .allDecryptionFailed: return "全部密文解密失败,公/私钥可能对不上"
+            case .allDecryptionFailed: return "SM2 解密校验失败：请确认服务器密文格式，以及服务器登记的公钥是否与本机私钥匹配"
             case .noUsableGuards:      return "获取失败,服务器未返回任何可用门禁"
             }
         }
