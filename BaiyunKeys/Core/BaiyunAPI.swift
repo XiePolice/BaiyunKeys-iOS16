@@ -25,6 +25,22 @@ enum BaiyunAPI {
         }
     }
 
+    /// Only aggregate, non-sensitive counts are retained for troubleshooting.
+    struct GuardFetchDiagnostics {
+        let responseCount: Int
+        let identifiedCount: Int
+        let missingMacCount: Int
+        let invalidMacCount: Int
+        let missingKeyCount: Int
+        let invalidKeyCount: Int
+        let missingBluetoothNameCount: Int
+    }
+
+    struct GuardFetchResult {
+        let entrances: [Entrance]
+        let diagnostics: GuardFetchDiagnostics
+    }
+
     /// 新接口激活握手的返回。
     struct GoHomeLoginResult {
         /// 服务器返的新 login_token。
@@ -100,7 +116,7 @@ enum BaiyunAPI {
         return Auth(token: token, loginUser: loginUser, phone: normalizedPhone)
     }
 
-    static func entranceGuards(auth: Auth) async throws -> [Entrance] {
+    static func entranceGuards(auth: Auth) async throws -> GuardFetchResult {
         let response = try await requestObject(
             path: "/baiyunuser/entranceguard/getList",
             body: ["pageNum": 0, "pages": 0, "pageSize": 0],
@@ -127,7 +143,7 @@ enum BaiyunAPI {
     // MARK: - 新接口：手机号 + OpenID（三步）
 
     /// 一次性完成 OpenID → access_token → RSA 公钥 → 门禁列表 三步。
-    static func entranceGuards(byPhone phone: String, openId: String) async throws -> [Entrance] {
+    static func entranceGuards(byPhone phone: String, openId: String) async throws -> GuardFetchResult {
         let normalizedPhone = phone.trimmingCharacters(in: .whitespaces)
         let normalizedOpenId = openId.trimmingCharacters(in: .whitespaces)
 
@@ -330,22 +346,67 @@ enum BaiyunAPI {
     /// - Key ：productKey / key
     /// - 蓝牙名：bluetoothName，转大写
     /// - 过滤：丢掉 MAC 或 Key 为空的
-    private static func mapGuards(_ list: [[String: Any]]) -> [Entrance] {
-        list.compactMap { item in
+    /// Maps the official response while collecting aggregate validation counts only.
+    /// Never logs or stores raw response fields such as MAC addresses, Keys, tokens or IDs.
+    private static func mapGuards(_ list: [[String: Any]]) -> GuardFetchResult {
+        var entrances: [Entrance] = []
+        var missingMacCount = 0
+        var invalidMacCount = 0
+        var missingKeyCount = 0
+        var invalidKeyCount = 0
+        var missingBluetoothNameCount = 0
+
+        for item in list {
             let bluetoothName = string(item["bluetoothName"]).uppercased()
 
             let rawMac = string(item["macNum"]).nonEmpty ?? string(item["mac"]).nonEmpty ?? ""
             var mac = Hex.formatMac(rawMac)
-            if !Hex.isValidMac(mac), !bluetoothName.isEmpty, let derived = BLEProtocol.macFromBluetoothName(bluetoothName) {
+            if !Hex.isValidMac(mac), !bluetoothName.isEmpty,
+               let derived = BLEProtocol.macFromBluetoothName(bluetoothName) {
                 mac = derived
             }
-            let key = Hex.sanitizeKey(string(item["productKey"]).nonEmpty ?? string(item["key"]).nonEmpty ?? "")
-            guard !mac.isEmpty, !key.isEmpty else { return nil }
+
+            let key = Hex.sanitizeKey(
+                string(item["productKey"]).nonEmpty ?? string(item["key"]).nonEmpty ?? ""
+            )
+
+            if mac.isEmpty {
+                missingMacCount += 1
+            } else if !Hex.isValidMac(mac) {
+                invalidMacCount += 1
+            }
+
+            if key.isEmpty {
+                missingKeyCount += 1
+            } else if !Hex.isValidKey(key) {
+                invalidKeyCount += 1
+            }
+
+            if bluetoothName.isEmpty {
+                missingBluetoothNameCount += 1
+            }
+
+            // Preserve the previous mapping behavior: only empty MAC / Key fields
+            // are filtered here. Strict format validation remains in AppStore.merge.
+            guard !mac.isEmpty, !key.isEmpty else { continue }
 
             let name = [string(item["address"]), string(item["name"]), string(item["doorName"])]
                 .first { !$0.isEmpty } ?? "导入门禁"
-            return Entrance(name: name, mac: mac, key: key, bluetoothName: bluetoothName)
+            entrances.append(
+                Entrance(name: name, mac: mac, key: key, bluetoothName: bluetoothName)
+            )
         }
+
+        let diagnostics = GuardFetchDiagnostics(
+            responseCount: list.count,
+            identifiedCount: entrances.count,
+            missingMacCount: missingMacCount,
+            invalidMacCount: invalidMacCount,
+            missingKeyCount: missingKeyCount,
+            invalidKeyCount: invalidKeyCount,
+            missingBluetoothNameCount: missingBluetoothNameCount
+        )
+        return GuardFetchResult(entrances: entrances, diagnostics: diagnostics)
     }
 
     /// 接口把门禁数组藏在嵌套的 `obj.data_list` 里，递归收集。
