@@ -13,6 +13,8 @@ enum Activation {
         case keyPairMismatch
         case localSM2SelfTestFailed
         case allDecryptionFailed(localSM2SelfTestPassed: Bool, handshakeCode: String, ciphertextHexLengths: [Int], publicKeyFingerprint: String)
+        case openidCiphertextDecryptFailed(ciphertextHexLength: Int, publicKeyFingerprint: String)
+        case openidCiphertextNeedsLocalKey
         case noUsableGuards
 
         var errorDescription: String? {
@@ -29,6 +31,10 @@ enum Activation {
                     return "SM2 解密校验失败（本机标准向量自检通过；公钥登记响应码：\(code)；本次发送公钥指纹：\(publicKeyFingerprint)；密文 HEX 长度：\(lengths)）。指纹仅用于核对本机不同测试是否使用同一公钥，不代表服务器已保存该公钥。当前请求 RSA 明文仅包含 phone；需进一步确认服务端实际绑定的公钥及加密分支。"
                 }
                 return "SM2 解密校验失败：本机标准向量自检未通过，需先修复本机 SM2 实现"
+            case let .openidCiphertextDecryptFailed(length, fingerprint):
+                return "普通 OpenID 通道返回了 SM2 密文（HEX 长度：\\(length)），本机公钥指纹：\\(fingerprint)，但解密校验未通过。未修改或覆盖现有密钥。"
+            case .openidCiphertextNeedsLocalKey:
+                return "服务器返回的 productKey 不是明文门禁 Key，而是 SM2 密文；本机没有可用的匹配密钥对，暂不导入，避免保存错误 Key。"
             case .noUsableGuards:      return "获取失败,服务器未返回任何可用门禁"
             }
         }
@@ -44,6 +50,61 @@ enum Activation {
     private static func publicKeyFingerprint(_ publicKey: String) -> String {
         let digest = SHA256.hash(data: Data(publicKey.utf8))
         return digest.prefix(6).map { String(format: "%02X", $0) }.joined()
+    }
+
+    /// Resolve normal OpenID results without registering or replacing any key.
+    /// Plain 16-32 HEX values are door Keys; 224-HEX values are SM2 ciphertext.
+    static func decryptOpenIDResultsIfNeeded(
+        _ entrances: [BaiyunAPI.Entrance],
+        smPublicKey: String,
+        smPrivateKey: String
+    ) throws -> [BaiyunAPI.Entrance] {
+        guard entrances.contains(where: { !isPlainKey($0.key) }) else { return entrances }
+
+        let pub = smPublicKey.trimmingCharacters(in: .whitespaces).uppercased()
+        let priv = smPrivateKey.trimmingCharacters(in: .whitespaces).lowercased()
+            .filter { $0.isHexDigit }
+        guard pub.count == 130, pub.hasPrefix("04"),
+              pub.allSatisfy({ $0.isHexDigit }),
+              priv.count == 64, priv.allSatisfy({ $0.isHexDigit }) else {
+            throw Failure.openidCiphertextNeedsLocalKey
+        }
+        guard SM2.interoperabilitySelfTestPassed,
+              SM2.getPublicKeyFromPrivateKey(priv).uppercased() == pub,
+              let decrypt = Sm2DecryptHook.decrypt else {
+            throw Failure.openidCiphertextNeedsLocalKey
+        }
+
+        return try entrances.map { item in
+            if isPlainKey(item.key) { return item }
+            let cipher = item.key.uppercased().filter { $0.isHexDigit }
+            guard cipher.count == 224 else {
+                throw Failure.openidCiphertextDecryptFailed(
+                    ciphertextHexLength: cipher.count,
+                    publicKeyFingerprint: publicKeyFingerprint(pub)
+                )
+            }
+            do {
+                let plaintext = try decrypt(cipher, priv).uppercased().filter { $0.isHexDigit }
+                guard Hex.isValidKey(plaintext) else {
+                    throw Failure.openidCiphertextDecryptFailed(
+                        ciphertextHexLength: cipher.count,
+                        publicKeyFingerprint: publicKeyFingerprint(pub)
+                    )
+                }
+                return BaiyunAPI.Entrance(
+                    name: item.name, mac: item.mac, key: plaintext,
+                    bluetoothName: item.bluetoothName
+                )
+            } catch let error as Failure {
+                throw error
+            } catch {
+                throw Failure.openidCiphertextDecryptFailed(
+                    ciphertextHexLength: cipher.count,
+                    publicKeyFingerprint: publicKeyFingerprint(pub)
+                )
+            }
+        }
     }
 
     /// Register the locally generated public key with the official service.
