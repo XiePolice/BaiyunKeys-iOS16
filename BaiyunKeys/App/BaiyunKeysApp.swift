@@ -23,11 +23,21 @@ struct BaiyunKeysApp: App {
             let variants = trimmed.lowercased().hasPrefix("04")
                 ? [trimmed, String(trimmed.dropFirst(2))]
                 : [trimmed, "04" + trimmed]
+            // The official API documents 112-byte payloads as C1C3C2.
+            // In SM2.doDecrypt, mode 0 parses C1C3C2; mode 1 parses C1C2C3.
+            // Try the documented mode first, then retain the alternate mode for
+            // compatibility with any records issued in the other ordering.
             for variant in variants {
-                let out = SM2.doDecrypt(variant, privateKey: privateKeyHex,
-                                         cipherMode: 1, output: "array")
-                if let bytes = out as? [UInt8], !bytes.isEmpty {
-                    return bytes.map { String(format: "%02x", $0) }.joined()
+                for cipherMode in [0, 1] {
+                    let out = SM2.doDecrypt(
+                        variant,
+                        privateKey: privateKeyHex,
+                        cipherMode: cipherMode,
+                        output: "array"
+                    )
+                    if let bytes = out as? [UInt8], !bytes.isEmpty {
+                        return bytes.map { String(format: "%02x", $0) }.joined()
+                    }
                 }
             }
             struct Sm2DecryptError: LocalizedError {
