@@ -51,6 +51,8 @@ enum BaiyunAPI {
         let phone: String
         let name: String
         let idCard: String
+        /// Non-secret status code returned by the public-key registration handshake.
+        let responseCode: String
     }
 
     /// 加密版门禁列表项，encryptedKey 需要用对应 SM2 私钥解完才是明文。
@@ -229,7 +231,8 @@ enum BaiyunAPI {
             newLoginToken: string(first["token"]),
             phone: string(first["phone"]),
             name: string(first["name"]),
-            idCard: string(first["id_card"])
+            idCard: string(first["id_card"]),
+            responseCode: string(first["resp_code"])
         )
     }
 
