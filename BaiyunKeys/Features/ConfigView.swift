@@ -363,7 +363,18 @@ struct ConfigView: View {
             case .openid:
                 let normalized = openIdInput.trimmingCharacters(in: .whitespaces)
                 let result = try await BaiyunAPI.entranceGuards(byPhone: phone, openId: normalized)
-                entrances = result.entrances
+                // The normal OpenID route may also return 224-HEX SM2 ciphertext.
+                // Decrypt locally with the existing matching keypair; do not regenerate
+                // or re-register keys from this path.
+                if result.entrances.contains(where: { !Hex.isValidKey($0.key) }) {
+                    entrances = try Activation.decryptOpenIDResultsIfNeeded(
+                        result.entrances,
+                        smPublicKey: store.smPublicKey,
+                        smPrivateKey: store.smPrivateKey
+                    )
+                } else {
+                    entrances = result.entrances
+                }
                 apiDiagnostics = result.diagnostics
                 store.openId = normalized   // 成功一次后本机记住，下次免重填
 
