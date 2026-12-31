@@ -305,7 +305,7 @@ struct ConfigView: View {
                 store.smPrivateKey = priv
             }
 
-            let incoming = entrances.map(\\.asDoorConfig)
+            let incoming = entrances.map(\.asDoorConfig)
             let validIncoming = incoming.filter {
                 Hex.isValidMac($0.mac) && Hex.isValidKey($0.key)
             }
