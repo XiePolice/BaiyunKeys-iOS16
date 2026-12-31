@@ -203,7 +203,7 @@ final class AppStore: ObservableObject {
         guard normalizedPublic.count == 130,
               normalizedPublic.hasPrefix("04"),
               normalizedPrivate.count == 64,
-              normalizedPrivate.allSatisfy(\\.isHexDigit) else {
+              normalizedPrivate.allSatisfy({ $0.isHexDigit }) else {
             throw SM2KeyPairStoreError.invalidFormat
         }
 
