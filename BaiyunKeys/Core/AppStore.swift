@@ -207,11 +207,8 @@ final class AppStore: ObservableObject {
             throw SM2KeyPairStoreError.invalidFormat
         }
 
-        let derivedPublic = SM2.getPublicKeyFromPrivateKey(normalizedPrivate).uppercased()
-        guard derivedPublic == normalizedPublic else {
-            throw SM2KeyPairStoreError.keyPairMismatch
-        }
-
+        // The caller validates an existing pair or generates a fresh pair off the main thread.
+        // Do not repeat the expensive elliptic-curve multiplication while updating SwiftUI state.
         try Keychain.saveSM2PrivateKey(normalizedPrivate)
         self.smPublicKey = normalizedPublic
         self.smPrivateKey = normalizedPrivate
