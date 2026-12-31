@@ -32,7 +32,7 @@ enum Activation {
                 }
                 return "SM2 解密校验失败：本机标准向量自检未通过，需先修复本机 SM2 实现"
             case let .openidCiphertextDecryptFailed(length, fingerprint):
-                return "普通 OpenID 通道返回了 SM2 密文（HEX 长度：\\(length)），本机公钥指纹：\\(fingerprint)，但解密校验未通过。未修改或覆盖现有密钥。"
+                return "普通 OpenID 通道返回了 SM2 密文（HEX 长度：\(length)），本机公钥指纹：\(fingerprint)，但解密校验未通过。未修改或覆盖现有密钥。"
             case .openidCiphertextNeedsLocalKey:
                 return "服务器返回的 productKey 不是明文门禁 Key，而是 SM2 密文；本机没有可用的匹配密钥对，暂不导入，避免保存错误 Key。"
             case .noUsableGuards:      return "获取失败,服务器未返回任何可用门禁"
