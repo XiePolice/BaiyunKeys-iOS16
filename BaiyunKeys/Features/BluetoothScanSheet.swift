@@ -1,18 +1,12 @@
 import SwiftUI
 
-/// 顶栏蓝牙按钮点开的弹窗：现场扫描周围广播，按 RSSI 从强到弱列出来，
-/// 方便调试／对号入座「哪台设备信号最好」。不发起连接、也不干扰开锁流程。
+/// 持续扫描附近广播，按 RSSI 从强到弱稳定显示；不参与连接或开锁流程。
 struct BluetoothScanSheet: View {
-    /// 蓝牙未初始化时的兜底状态文案（用 `UnlockService.bluetoothStatus` 传进来）。
     let fallbackStatus: String
 
     @Environment(\.dismiss) private var dismiss
     @StateObject private var scanner = BluetoothScanner()
     @State private var scanWaitElapsed = false
-
-    private var sorted: [BluetoothScanner.Discovery] {
-        scanner.discoveries.sorted { $0.rssi > $1.rssi }
-    }
 
     var body: some View {
         NavigationStack {
@@ -24,25 +18,30 @@ struct BluetoothScanSheet: View {
                         .font(.system(size: 13))
                         .foregroundStyle(Theme.danger)
                         .padding(.vertical, 4)
-                } else if sorted.isEmpty {
+                } else if scanner.discoveries.isEmpty {
                     emptyState
                 } else {
                     ScrollView {
                         LazyVStack(spacing: 8) {
-                            ForEach(sorted) { d in
+                            ForEach(scanner.discoveries) { d in
                                 row(d)
                             }
                         }
                     }
                     .frame(maxHeight: .infinity)
-                    Text("RSSI 越接近 0 越近；小于 -80 dBm 就比较远。")
+                    .transaction { transaction in
+                        transaction.animation = nil
+                        transaction.disablesAnimations = true
+                    }
+
+                    Text("RSSI 越接近 0 越近；低于 -80 dBm 信号较弱；失联表示 10 秒未收到广播。")
                         .frame(maxWidth: .infinity)
                         .font(.system(size: 11))
                         .foregroundStyle(Theme.textSecondary)
                         .multilineTextAlignment(.center)
                 }
 
-                if sorted.isEmpty || scanner.issue != nil {
+                if scanner.discoveries.isEmpty || scanner.issue != nil {
                     Spacer(minLength: 0)
                 }
             }
@@ -61,8 +60,6 @@ struct BluetoothScanSheet: View {
             scanner.start()
         }
         .task {
-            // Give nearby peripherals a short discovery window before showing the
-            // no-results guidance. The task is cancelled automatically on dismissal.
             do {
                 try await Task.sleep(nanoseconds: 8_000_000_000)
             } catch {
@@ -71,7 +68,9 @@ struct BluetoothScanSheet: View {
             guard scanner.discoveries.isEmpty, scanner.issue == nil else { return }
             scanWaitElapsed = true
         }
-        .onDisappear { scanner.stop() }
+        .onDisappear {
+            scanner.stop()
+        }
     }
 
     @ViewBuilder
@@ -79,9 +78,13 @@ struct BluetoothScanSheet: View {
         HStack(spacing: 8) {
             Image(systemName: scanner.isScanning ? "dot.radiowaves.left.and.right" : "wave.3.right")
                 .foregroundStyle(scanner.isScanning ? Theme.brand : Theme.textSecondary)
-            Text(scanner.isScanning ? "扫描中…共 \(scanner.discoveries.count) 台" : fallbackStatus)
-                .font(.system(size: 13, weight: .medium))
-                .foregroundStyle(Theme.textSecondary)
+            Text(
+                scanner.isScanning
+                ? "扫描中…在线 \(scanner.onlineCount) 台 / 共 \(scanner.discoveries.count) 台"
+                : fallbackStatus
+            )
+            .font(.system(size: 13, weight: .medium))
+            .foregroundStyle(Theme.textSecondary)
         }
     }
 
@@ -116,7 +119,7 @@ struct BluetoothScanSheet: View {
 
     private func row(_ d: BluetoothScanner.Discovery) -> some View {
         HStack(spacing: 12) {
-            signalIcon(rssi: d.rssi)
+            signalIcon(rssi: d.rssi, isStale: d.isStale)
                 .frame(width: 26)
 
             VStack(alignment: .leading, spacing: 3) {
@@ -134,16 +137,18 @@ struct BluetoothScanSheet: View {
 
             Spacer(minLength: 8)
 
-            Text("\(d.rssi) dBm")
+            Text(d.isStale ? "失联 · \(d.rssi) dBm" : "\(d.rssi) dBm")
                 .font(.system(size: 13, weight: .semibold, design: .monospaced))
-                .foregroundStyle(rssiColor(d.rssi))
+                .foregroundStyle(d.isStale ? Theme.textTertiary : rssiColor(d.rssi))
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
         }
         .padding(12)
         .background(Theme.surfaceAlt, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
     }
 
     /// 4 格信号：>= -55 → 4 格；-70..-55 → 3 格；-85..-70 → 2 格；否则 1 格。
-    private func signalIcon(rssi: Int) -> some View {
+    private func signalIcon(rssi: Int, isStale: Bool) -> some View {
         let level: Int
         if rssi >= -55 {
             level = 4
@@ -154,10 +159,12 @@ struct BluetoothScanSheet: View {
         } else {
             level = 1
         }
+
+        let color = isStale ? Theme.textTertiary : rssiColor(rssi)
         return HStack(alignment: .bottom, spacing: 2) {
             ForEach(1...4, id: \.self) { i in
                 RoundedRectangle(cornerRadius: 1.5)
-                    .fill(i <= level ? rssiColor(rssi) : Theme.textTertiary.opacity(0.3))
+                    .fill(i <= level ? color : Theme.textTertiary.opacity(0.3))
                     .frame(width: 4, height: CGFloat(4 + i * 3))
             }
         }
