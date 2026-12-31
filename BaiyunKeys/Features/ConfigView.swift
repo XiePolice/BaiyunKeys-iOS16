@@ -304,27 +304,36 @@ struct ConfigView: View {
 
         do {
             let normalizedOpenId = openIdInput.trimmingCharacters(in: .whitespaces)
-            var publicKey = store.smPublicKey
-            let privateKey = store.smPrivateKey
+            let existingPublicKey = store.smPublicKey
+            let existingPrivateKey = store.smPrivateKey
 
-            let pairMatches: Bool
-            if publicKey.count == 130, privateKey.count == 64,
-               publicKey.hasPrefix("04"), privateKey.allSatisfy({ $0.isHexDigit }) {
-                pairMatches = SM2.getPublicKeyFromPrivateKey(privateKey).uppercased()
-                    == publicKey.uppercased()
-            } else {
-                pairMatches = false
-            }
+            // SM2 scalar multiplication is CPU-intensive. Run both key generation and
+            // existing-pair verification away from the main actor to avoid UI stalls/watchdog kills.
+            let pair = await Task.detached(priority: .userInitiated) { () -> SM2.KeyPairHex in
+                let hasValidFormat = existingPublicKey.count == 130
+                    && existingPublicKey.hasPrefix("04")
+                    && existingPrivateKey.count == 64
+                    && existingPrivateKey.allSatisfy({ $0.isHexDigit })
 
-            if !pairMatches {
-                let pair = SM2.generateKeyPairHex()
-                try store.storeSM2KeyPair(publicKey: pair.publicKey, privateKey: pair.privateKey)
-                publicKey = pair.publicKey
-            }
+                if hasValidFormat {
+                    let derived = SM2.getPublicKeyFromPrivateKey(existingPrivateKey).uppercased()
+                    if derived == existingPublicKey.uppercased() {
+                        return SM2.KeyPairHex(
+                            privateKey: existingPrivateKey,
+                            publicKey: existingPublicKey
+                        )
+                    }
+                }
+
+                return SM2.generateKeyPairHex()
+            }.value
+
+            // Persist locally before registration so a network failure never loses the private key.
+            try store.storeSM2KeyPair(publicKey: pair.publicKey, privateKey: pair.privateKey)
 
             _ = try await Activation.registerPublicKey(
                 openId: normalizedOpenId,
-                smPublicKey: publicKey
+                smPublicKey: pair.publicKey
             )
             store.openId = normalizedOpenId
             toast = Toast(text: "SM2 密钥已生成并登记。私钥仅保存在本机钥匙串。", isError: false)
