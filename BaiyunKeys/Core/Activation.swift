@@ -1,4 +1,5 @@
 import Foundation
+import CryptoKit
 
 /// 「手机号 + OpenID + SM2 加密版」自动获取:换 token → 送公钥握手 → 拉门禁列表 → 本地按需 SM2 解。
 /// 服务器按 RSA payload 是否带 xx 字段决定返明文还是密文,两种都兼容:
@@ -11,7 +12,7 @@ enum Activation {
         case invalidPrivateKey
         case keyPairMismatch
         case localSM2SelfTestFailed
-        case allDecryptionFailed(localSM2SelfTestPassed: Bool, handshakeCode: String, ciphertextHexLengths: [Int])
+        case allDecryptionFailed(localSM2SelfTestPassed: Bool, handshakeCode: String, ciphertextHexLengths: [Int], publicKeyFingerprint: String)
         case noUsableGuards
 
         var errorDescription: String? {
@@ -21,11 +22,11 @@ enum Activation {
             case .keyPairMismatch:     return "SM2 公钥与私钥不匹配，请重新生成密钥对"
             case .localSM2SelfTestFailed:
                 return "本机 SM2 标准向量自检失败：当前解密实现未通过标准 C1C3C2 测试，暂不请求服务器"
-            case let .allDecryptionFailed(localSM2SelfTestPassed, handshakeCode, ciphertextHexLengths):
+            case let .allDecryptionFailed(localSM2SelfTestPassed, handshakeCode, ciphertextHexLengths, publicKeyFingerprint):
                 let code = handshakeCode.isEmpty ? "未返回" : handshakeCode
                 let lengths = ciphertextHexLengths.map(String.init).joined(separator: ",")
                 if localSM2SelfTestPassed {
-                    return "SM2 解密校验失败（本机标准向量自检通过；公钥登记响应码：\(code)；密文 HEX 长度：\(lengths)）。本机算法已通过标准测试，但服务器密文的 C3 校验未通过，需进一步确认服务器是否实际使用了本次登记的公钥。"
+                    return "SM2 解密校验失败（本机标准向量自检通过；公钥登记响应码：\(code)；本次发送公钥指纹：\(publicKeyFingerprint)；密文 HEX 长度：\(lengths)）。指纹仅用于核对本机不同测试是否使用同一公钥，不代表服务器已保存该公钥。当前请求 RSA 明文仅包含 phone；需进一步确认服务端实际绑定的公钥及加密分支。"
                 }
                 return "SM2 解密校验失败：本机标准向量自检未通过，需先修复本机 SM2 实现"
             case .noUsableGuards:      return "获取失败,服务器未返回任何可用门禁"
@@ -37,6 +38,12 @@ enum Activation {
     private static func isPlainKey(_ hex: String) -> Bool {
         let clean = hex.filter { $0.isHexDigit }
         return clean.count >= 16 && clean.count <= 32 && clean.count % 2 == 0
+    }
+
+    /// SHA-256 fingerprint of the normalized public key; never expose the key itself.
+    private static func publicKeyFingerprint(_ publicKey: String) -> String {
+        let digest = SHA256.hash(data: Data(publicKey.utf8))
+        return digest.prefix(6).map { String(format: "%02X", $0) }.joined()
     }
 
     /// Register the locally generated public key with the official service.
@@ -126,7 +133,8 @@ enum Activation {
                 ? Failure.allDecryptionFailed(
                     localSM2SelfTestPassed: selfTestPassed,
                     handshakeCode: registration.handshakeCode,
-                    ciphertextHexLengths: lengths
+                    ciphertextHexLengths: lengths,
+                    publicKeyFingerprint: publicKeyFingerprint(pub)
                 )
                 : Failure.noUsableGuards
         }
@@ -134,7 +142,7 @@ enum Activation {
     }
 }
 
-/// SM2 解密函数的注入点。签名 `(cipherHex, privateKeyHex) throws -> plaintextHex`。
+/// SM2 解密函数的注入点。签名 `(cipherHex, privateKeyHex) throws -> plaintextHex`.
 /// App 启动时赋值 `Sm2DecryptHook.decrypt = ...`;没赋值时若服务器返密文,该条会被跳过。
 enum Sm2DecryptHook {
     static var decrypt: ((_ cipherHex: String, _ privateKeyHex: String) throws -> String)?
