@@ -3,7 +3,7 @@ name: Build iOS 16 test IPA
 on:
   # Build test artifacts for upstream sync and isolated Bluetooth bug-fix branches.
   push:
-    branches: ['main', 'sync/upstream-v*', 'bugfix/bluetooth-scan-results']
+    branches: ['main', 'sync/upstream-v*', 'bugfix/bluetooth-scan-results', 'diagnostic/auto-fetch-import-visibility']
   workflow_dispatch:
   workflow_call:
     inputs:
