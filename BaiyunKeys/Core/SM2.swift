@@ -251,26 +251,44 @@ enum SM2Curve {
     static let gy = BigUInt(hex: "BC3736A2F4F6779C59BDCEE36B692153D0A9877CC62A474002DF32E52139F0A0")
     static let G = ECPoint(x: gx, y: gy)
 
-    static func mod(_ a: BigUInt) -> BigUInt { a % p }
+    static func mod(_ value: BigUInt) -> BigUInt { value % p }
+
+    /// Subtract in the finite field instead of using unsigned BigUInt subtraction.
+    /// Curve coordinates are modulo p; raw subtraction can underflow and terminate the app.
+    static func modSubtract(_ lhs: BigUInt, _ rhs: BigUInt, modulus: BigUInt) -> BigUInt {
+        let left = lhs % modulus
+        let right = rhs % modulus
+        if left >= right {
+            return left - right
+        }
+        return modulus - (right - left)
+    }
 
     static func add(_ P: ECPoint, _ Q: ECPoint) -> ECPoint {
         if P.isInfinity { return Q }
         if Q.isInfinity { return P }
+
         if P.x == Q.x && P.y == Q.y {
-            // 倍点
+            // Point doubling: all subtraction must be performed modulo p.
             let num = (mod(BigUInt(3) * P.x * P.x) + a) % p
             let den = BigUInt.modInverse(mod(BigUInt(2) * P.y), p)
-            let λ = (num * den) % p
-            let x3 = mod(λ * λ - BigUInt(2) * P.x)
-            let y3 = mod(λ * (P.x - x3) - P.y)
+            let lambda = (num * den) % p
+            let x3 = modSubtract(lambda * lambda, BigUInt(2) * P.x, modulus: p)
+            let xMinusX3 = modSubtract(P.x, x3, modulus: p)
+            let y3 = modSubtract(lambda * xMinusX3, P.y, modulus: p)
             return ECPoint(x: x3, y: y3)
         }
+
         if P.x == Q.x { return .infinity }
-        let num = mod(Q.y - P.y)
-        let den = BigUInt.modInverse(mod(Q.x - P.x), p)
-        let λ = (num * den) % p
-        let x3 = mod(λ * λ - P.x - Q.x)
-        let y3 = mod(λ * (P.x - x3) - P.y)
+
+        // General point addition.
+        let numerator = modSubtract(Q.y, P.y, modulus: p)
+        let denominator = modSubtract(Q.x, P.x, modulus: p)
+        let inverse = BigUInt.modInverse(denominator, p)
+        let lambda = (numerator * inverse) % p
+        let x3 = modSubtract(lambda * lambda, P.x + Q.x, modulus: p)
+        let xMinusX3 = modSubtract(P.x, x3, modulus: p)
+        let y3 = modSubtract(lambda * xMinusX3, P.y, modulus: p)
         return ECPoint(x: x3, y: y3)
     }
 
