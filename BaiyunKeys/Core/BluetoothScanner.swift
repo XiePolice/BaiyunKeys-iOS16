@@ -1,29 +1,49 @@
+import Combine
 import CoreBluetooth
 import Foundation
 
-/// 一个只做「看」的蓝牙扫描器：不连接、不写、不干开锁流程，只把周围广播的
-/// 设备名和 RSSI 收集起来供 UI 展示。跟 `UnlockService` 各自持有独立
-/// `CBCentralManager`，互不阻塞。
+/// 只负责扫描和展示附近蓝牙设备，不参与连接、授权和开锁流程。
 final class BluetoothScanner: NSObject, ObservableObject {
-
     struct Discovery: Identifiable, Equatable {
         let id: UUID
         var name: String
         var rssi: Int
         var lastSeen: Date
+
+        /// 10 秒未收到广播即标记为失联。
+        var isStale: Bool {
+            Date().timeIntervalSince(lastSeen) >= 10
+        }
     }
 
     @Published private(set) var discoveries: [Discovery] = []
     @Published private(set) var isScanning = false
-    /// 蓝牙不可用时的提示，nil 表示正常。
     @Published private(set) var issue: String?
+
+    var onlineCount: Int {
+        discoveries.filter { !$0.isStale }.count
+    }
 
     private var central: CBCentralManager?
     private var wantsScanning = false
+    private var latestByID: [UUID: Discovery] = [:]
+    private var displayOrder: [UUID] = []
+    private var refreshTimer: Timer?
+    private var lastSortEvaluation = Date.distantPast
+
+    private let refreshInterval: TimeInterval = 1
+    private let sortInterval: TimeInterval = 5
+    private let reorderThreshold = 6
+    private let staleInterval: TimeInterval = 10
 
     func start() {
         wantsScanning = true
+        latestByID.removeAll()
+        displayOrder.removeAll()
         discoveries.removeAll()
+        lastSortEvaluation = Date()
+        startRefreshTimer()
+
         if central == nil {
             central = CBCentralManager(delegate: self, queue: .main)
         } else {
@@ -35,14 +55,70 @@ final class BluetoothScanner: NSObject, ObservableObject {
         wantsScanning = false
         central?.stopScan()
         isScanning = false
+        refreshTimer?.invalidate()
+        refreshTimer = nil
+    }
+
+    /// 每秒发布一次显示快照；蓝牙广播仍然持续接收。
+    private func startRefreshTimer() {
+        refreshTimer?.invalidate()
+        let timer = Timer(timeInterval: refreshInterval, repeats: true) { [weak self] _ in
+            self?.refreshVisibleSnapshot()
+        }
+        refreshTimer = timer
+        RunLoop.main.add(timer, forMode: .common)
+    }
+
+    private func refreshVisibleSnapshot() {
+        let now = Date()
+        if now.timeIntervalSince(lastSortEvaluation) >= sortInterval {
+            reorderDisplayOrder(now: now)
+            lastSortEvaluation = now
+        }
+        discoveries = displayOrder.compactMap { latestByID[$0] }
+    }
+
+    /// 在线设备优先；相邻设备至少相差 6 dBm 才交换，减少轻微波动造成的换位。
+    private func reorderDisplayOrder(now: Date) {
+        guard displayOrder.count > 1 else { return }
+        var didSwap = true
+        while didSwap {
+            didSwap = false
+            for index in 0..<(displayOrder.count - 1) {
+                let leftID = displayOrder[index]
+                let rightID = displayOrder[index + 1]
+                guard let left = latestByID[leftID],
+                      let right = latestByID[rightID] else { continue }
+
+                let leftStale = now.timeIntervalSince(left.lastSeen) >= staleInterval
+                let rightStale = now.timeIntervalSince(right.lastSeen) >= staleInterval
+                let shouldSwap: Bool
+
+                if leftStale != rightStale {
+                    shouldSwap = leftStale && !rightStale
+                } else if leftStale {
+                    shouldSwap = false
+                } else {
+                    shouldSwap = right.rssi - left.rssi >= reorderThreshold
+                }
+
+                if shouldSwap {
+                    displayOrder.swapAt(index, index + 1)
+                    didSwap = true
+                }
+            }
+        }
     }
 
     private func beginScanIfPossible() {
-        guard let central, central.state == .poweredOn, wantsScanning else { return }
+        guard let central,
+              central.state == .poweredOn,
+              wantsScanning else { return }
         issue = nil
-        // allowDuplicates=true 才能持续拿到 RSSI 更新，让「信号强度」栏是动态的。
-        central.scanForPeripherals(withServices: nil,
-                                   options: [CBCentralManagerScanOptionAllowDuplicatesKey: true])
+        central.scanForPeripherals(
+            withServices: nil,
+            options: [CBCentralManagerScanOptionAllowDuplicatesKey: true]
+        )
         isScanning = true
     }
 }
@@ -70,21 +146,25 @@ extension BluetoothScanner: CBCentralManagerDelegate {
         }
     }
 
-    func centralManager(_ central: CBCentralManager,
-                        didDiscover peripheral: CBPeripheral,
-                        advertisementData: [String: Any],
-                        rssi RSSI: NSNumber) {
+    func centralManager(
+        _ central: CBCentralManager,
+        didDiscover peripheral: CBPeripheral,
+        advertisementData: [String: Any],
+        rssi RSSI: NSNumber
+    ) {
         let name = (advertisementData[CBAdvertisementDataLocalNameKey] as? String)
             ?? peripheral.name
             ?? "(未命名)"
-        let entry = Discovery(id: peripheral.identifier,
-                              name: name,
-                              rssi: RSSI.intValue,
-                              lastSeen: Date())
-        if let idx = discoveries.firstIndex(where: { $0.id == entry.id }) {
-            discoveries[idx] = entry
-        } else {
-            discoveries.append(entry)
+        let id = peripheral.identifier
+        let entry = Discovery(
+            id: id,
+            name: name,
+            rssi: RSSI.intValue,
+            lastSeen: Date()
+        )
+        latestByID[id] = entry
+        if !displayOrder.contains(id) {
+            displayOrder.append(id)
         }
     }
 }
