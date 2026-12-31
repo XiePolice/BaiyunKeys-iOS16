@@ -32,7 +32,7 @@ enum Activation {
 
     /// Register the locally generated public key with the official service.
     /// The private key is never sent to the server.
-    static func registerPublicKey(openId: String, smPublicKey: String) async throws {
+    static func registerPublicKey(openId: String, smPublicKey: String) async throws -> String {
         let pub = smPublicKey.trimmingCharacters(in: .whitespaces).uppercased()
         guard pub.count == 130, pub.hasPrefix("04"),
               pub.allSatisfy(\\.isHexDigit) else {
@@ -46,6 +46,7 @@ enum Activation {
             smPublicKey: pub,
             accessToken: accessToken
         )
+        return accessToken
     }
 
     /// Register the local public key, fetch the encrypted list, then decrypt locally.
@@ -70,7 +71,7 @@ enum Activation {
             throw Failure.keyPairMismatch
         }
 
-        try await registerPublicKey(openId: openId, smPublicKey: pub)
+        let accessToken = try await registerPublicKey(openId: openId, smPublicKey: pub)
 
         let encrypted = try await BaiyunAPI.encryptedEntranceGuards(
             phone: phone, accessToken: accessToken
