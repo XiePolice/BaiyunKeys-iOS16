@@ -367,7 +367,7 @@ struct ConfigView: View {
                 // Decrypt locally with the existing matching keypair; do not regenerate
                 // or re-register keys from this path.
                 if result.entrances.contains(where: { !Hex.isValidKey($0.key) }) {
-                    entrances = try Activation.decryptOpenIDResultsIfNeeded(
+                    entrances = try await Activation.decryptOpenIDResultsIfNeeded(
                         result.entrances,
                         smPublicKey: store.smPublicKey,
                         smPrivateKey: store.smPrivateKey
